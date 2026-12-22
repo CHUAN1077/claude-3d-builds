@@ -19,6 +19,7 @@ and STL / 3MF / STEP and cutting-template exports.
 | **Design it** | Start a project with a process, material and printer profile. Write `model.py` with [build123d](https://build123d.readthedocs.io/): named `PARAMS`, `COLORS`, `build(p)` returning solids. Change sizes by name; every build is a new version. |
 | **Try it** | Render sheets (iso, front, right, top, section cuts, exploded views, version compare, wireframe). Measure size, volume, mass, validity, watertightness, wall thickness. Tipping / sliding, clearance / overlap, and slide-in jam checks. Beam-theory stress with heat map, deflection, safety factor and failure load. |
 | **Build it** | STL (per part + combined), 3MF (colors, bed layout, print metadata), STEP (exact B-rep), 1:1 SVG/DXF outlines and A4 PDF templates for flat parts, rough print estimate, `BUILD.md` with shopping list, steps and check results. |
+| **Live viewer** | A viewer window opens automatically while you work and re-renders after every build, parameter change, restore or render. Drag to rotate, scroll to zoom, switch standard views, toggle grid and wireframe. |
 
 It ships in four forms at once:
 
@@ -53,6 +54,16 @@ claude3d plan                         # BUILD.md
 ```
 
 Or try the scripted walkthrough: `scripts/demo.sh`.
+
+## Live viewer
+
+On a desktop machine, the tool opens a viewer window automatically the first time you use it on a project. It shows the current 3D model and re-renders by itself when a build creates a new version: `claude3d build`, `claude3d set`, `claude3d restore`, or an edit passed through an agent's MCP tool call.
+
+- Drag in the window to rotate; scroll to zoom. Use the buttons for standard views; toggle Grid and Wireframe; Reset returns to the iso view.
+- Close the window at any time. The next tool call opens it again.
+- `claude3d viewer` opens it by hand (`--view front`, `--wireframe`, `--grid`).
+- Headless machines skip it automatically. Set `CLAUDE3D_NO_VIEWER=1` to turn it off everywhere.
+- If you edit `model.py` without building, the window shows a hint until the next `claude3d build`.
 
 ## Examples
 
@@ -135,6 +146,7 @@ actions.action_render("my-build")
 | `stress` | Beam-theory estimate: `--part body --load 20N --dir -x [--axis z] [--fix min\|max] [--sustained] [--material PETG]`. |
 | `export` | `--format stl,3mf,step,svg,dxf,pdf` (or `all`), `--out DIR`. |
 | `plan` | Write `BUILD.md` (parts, print plan, shopping list, steps, checks, limits). |
+| `viewer` | Open the live model window. It refreshes on every build. `--view iso\|front\|right\|top`, `--wireframe`, `--grid`. |
 | `meta` | Set `steps`, `shopping_list`, `notes`, `print`, `description`, `material`, `process`, `printer`, `colors`, `material_properties`. |
 | `restore N` | Restore an older version's `model.py` and overrides, rebuilt as a new version. |
 | `catalog` | List materials, printers, processes and templates. |
@@ -214,6 +226,7 @@ src/claude3d/
   stress.py    beam-theory stress + deflection
   export.py    STL, 3MF, STEP, SVG/DXF/PDF templates, print.json
   plan.py      BUILD.md
+  viewer.py    live Tkinter model window + auto-launch
   util.py      shared helpers
 examples/      hook, phone stand, laser-cut desk organizer
 scripts/demo.sh

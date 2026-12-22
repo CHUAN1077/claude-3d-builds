@@ -8,6 +8,6 @@ This is an independent clean-room project. It is not affiliated with, or
 endorsed by, Anthropic.
 """
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 from .util import ProjectError  # noqa: F401

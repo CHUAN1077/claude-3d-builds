@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
 
 import pytest
+
+# Never open desktop viewer windows during tests.
+os.environ["CLAUDE3D_NO_VIEWER"] = "1"
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"

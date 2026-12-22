@@ -9,9 +9,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import __version__, actions, mcp as mcp_mod, project as proj
+from . import __version__, actions, mcp as mcp_mod, project as proj, viewer as viewer_mod
 from .materials import MATERIALS, PRINTERS, PROCESSES
 from .measure import format_measure_text
+from .render import VIEWS
 from .templates import TEMPLATES
 from .util import ProjectError, fmt, parse_assignments
 
@@ -379,6 +380,11 @@ def _cmd_template(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_viewer(args: argparse.Namespace) -> int:
+    root = _root(args)
+    return viewer_mod.run_viewer(root, view=args.view, wireframe=args.wireframe, grid=args.grid)
+
+
 def _cmd_mcp(args: argparse.Namespace) -> int:
     mcp_mod.serve()
     return 0
@@ -490,6 +496,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("catalog", parents=[common], help="List materials, printers, processes and templates.")
 
+    p = sub.add_parser("viewer", parents=[common], help="Open the live 3D viewer window that refreshes on every build.")
+    p.add_argument("--view", choices=list(VIEWS), default=None, help="Start in this standard view.")
+    p.add_argument("--wireframe", action="store_true", default=None, help="Start with the wireframe overlay.")
+    p.add_argument("--grid", action="store_true", default=None, help="Start with the floor grid.")
+
     sub.add_parser("mcp", help="Run the stdio MCP server for agent integration.")
     return parser
 
@@ -512,6 +523,7 @@ _DISPATCH = {
     "meta": _cmd_meta,
     "catalog": _cmd_catalog,
     "template": _cmd_template,
+    "viewer": _cmd_viewer,
     "mcp": _cmd_mcp,
 }
 

@@ -28,7 +28,8 @@ SERVER_INSTRUCTIONS = (
     "Use claude3d_init to start a project, write or edit model.py with build123d "
     "(PARAMS, COLORS, def build(p) returning named solids), claude3d_build to create a version, "
     "claude3d_render and claude3d_measure to inspect it, claude3d_try / claude3d_stress to test it, "
-    "and claude3d_export / claude3d_plan to build it. All dimensions are millimeters."
+    "and claude3d_export / claude3d_plan to build it. A live viewer window opens automatically "
+    "on the desktop and re-renders after every build. All dimensions are millimeters."
 )
 
 

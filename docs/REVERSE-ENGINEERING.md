@@ -77,14 +77,14 @@ screening estimate, not a verified result and not FEA.
 |---|---|---|
 | Parametric design by code | Yes, code runs in Claude's cloud | Yes, code runs locally with build123d/OCCT |
 | Conversational iteration | Yes | Yes, by the host agent; each build makes a version |
-| Interactive 3D preview | Yes, in the artifact | Static multi-view PNGs, sections, exploded views, compare; agent views them |
+| Interactive 3D preview | Yes, in the artifact | Live desktop window (`claude3d viewer`) that orbits, zooms, switches views and refreshes after every build; plus static multi-view PNGs, sections, exploded views and compare for the agent |
 | Stress heat map + MPa + safety factor + deflection + failure load | Yes | Yes, beam-theory estimate, labeled unverified |
 | Stability / fit checks | Described as part of Try it | Tipping/sliding, clearance, slide-in checks |
 | STL / 3MF / STEP | Yes | Yes (3MF includes colors, bed layout, print metadata; STEP includes names and colors) |
 | Print plan | Yes | Print settings, rough mass/filament/time estimate, `BUILD.md` |
 | Sheet templates (laser, cardboard, wood) | Yes | 1:1 SVG/DXF outlines, A4 PDF templates with 50 mm check bar |
 | Solver quality | Undisclosed; vendor-reported bench scores | Not benchmarked; beam theory only |
-| Cloud sandbox / artifact sync / UI | Yes (proprietary) | No; local files and your own agent |
+| Cloud sandbox / artifact sync / UI | Yes (proprietary) | No cloud sync; local files, your own agent and a local live viewer window |
 | API | None public at launch | Local MCP server and CLI |
 
 ## 6. Unknowns

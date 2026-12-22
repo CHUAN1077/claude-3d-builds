@@ -9,6 +9,7 @@ from typing import Any
 from . import export as export_mod
 from . import measure as measure_mod
 from . import physics, plan as plan_mod, project as proj, render as render_mod, stress as stress_mod
+from . import viewer as viewer_mod
 from .materials import PROCESSES
 from .project import OUT_DIR, current_version, load_meshes, load_state
 from .templates import get_template
@@ -21,6 +22,15 @@ def _rel(root: Path, path: Path | str) -> str:
         return str(p.resolve().relative_to(root.resolve()))
     except ValueError:
         return str(p)
+
+
+def _with_viewer(project: Path | str, result: Any) -> Any:
+    """Open (or keep) the live viewer window, then return the action result."""
+    try:
+        viewer_mod.ensure_viewer(project)
+    except Exception:
+        pass
+    return result
 
 
 def action_init(
@@ -36,23 +46,24 @@ def action_init(
     force: bool = False,
     template_explicit: bool = False,
 ) -> dict[str, Any]:
-    return proj.init_project(
+    res = proj.init_project(
         directory, name, description=description, process=process, material=material,
         printer=printer, bed=bed, nozzle=nozzle, template=template,
         force=force, template_explicit=template_explicit,
     )
+    return _with_viewer(res["project"], res)
 
 
 def action_build(project: Path | str, message: str = "", params: dict[str, Any] | None = None) -> dict[str, Any]:
-    return proj.build_project(project, message=message, overrides=params or None)
+    return _with_viewer(project, proj.build_project(project, message=message, overrides=params or None))
 
 
 def action_set(project: Path | str, changes: dict[str, Any], message: str | None = None) -> dict[str, Any]:
-    return proj.set_params(project, changes, message=message)
+    return _with_viewer(project, proj.set_params(project, changes, message=message))
 
 
 def action_measure(project: Path | str, thickness: bool = False, samples: int = 1200) -> dict[str, Any]:
-    return measure_mod.measure_project(project, thickness=thickness, samples=samples)
+    return _with_viewer(project, measure_mod.measure_project(project, thickness=thickness, samples=samples))
 
 
 def action_render(
@@ -96,10 +107,10 @@ def action_render(
             title="Version compare", subtitle=f"red = v{old_v} only | green = v{v} only",
             old_label=f"v{old_v}", new_label=f"v{v}",
         )
-        return {
+        return _with_viewer(root, {
             "version": v, "compare": old_v, "views": views_list, "files": [_rel(root, target)],
             "path": str(target),
-        }
+        })
 
     target = Path(out) if out else out_dir / (
         f"views_v{v}_{'_'.join(views_list)}.png" if len(views_list) == 1 else f"views_v{v}.png"
@@ -122,20 +133,20 @@ def action_render(
             explode=float(explode), grid=grid, wireframe=wireframe,
             title=f"{state.get('name')} - v{v}", subtitle=subtitle, supersample=supersample,
         )
-    return {
+    return _with_viewer(root, {
         "version": v, "views": views_list, "files": [_rel(root, target)], "path": str(target),
         "section": sec, "explode": float(explode), "grid": bool(grid), "wireframe": bool(wireframe),
-    }
+    })
 
 
 def action_try(project: Path | str, kind: str, params: dict[str, Any] | None = None, do_render: bool = True) -> dict[str, Any]:
-    return physics.try_test(project, kind, params or {}, do_render=do_render)
+    return _with_viewer(project, physics.try_test(project, kind, params or {}, do_render=do_render))
 
 
 def action_stress(project: Path | str, part: str, load: float | str, **kwargs: Any) -> dict[str, Any]:
     from .util import parse_force
 
-    return stress_mod.stress_test(project, part, parse_force(load), **kwargs)
+    return _with_viewer(project, stress_mod.stress_test(project, part, parse_force(load), **kwargs))
 
 
 def action_versions(project: Path | str) -> dict[str, Any]:
@@ -150,19 +161,19 @@ def action_versions(project: Path | str) -> dict[str, Any]:
             "mass_g": (entry.get("totals") or {}).get("mass_g"),
             "bbox_mm": (entry.get("totals") or {}).get("bbox_mm"),
         })
-    return {"current": current_version(state), "name": state.get("name"), "versions": versions}
+    return _with_viewer(project, {"current": current_version(state), "name": state.get("name"), "versions": versions})
 
 
 def action_restore(project: Path | str, version: int) -> dict[str, Any]:
-    return proj.restore_version(project, int(version))
+    return _with_viewer(project, proj.restore_version(project, int(version)))
 
 
 def action_export(project: Path | str, formats: str = "stl,3mf,step", out: str | None = None) -> dict[str, Any]:
-    return export_mod.export_all(project, formats=formats, out=out)
+    return _with_viewer(project, export_mod.export_all(project, formats=formats, out=out))
 
 
 def action_plan(project: Path | str) -> dict[str, Any]:
-    return plan_mod.write_plan(project)
+    return _with_viewer(project, plan_mod.write_plan(project))
 
 
 def action_info(project: Path | str) -> dict[str, Any]:
@@ -174,7 +185,7 @@ def action_info(project: Path | str) -> dict[str, Any]:
         info["totals"] = meta.get("totals")
         info["estimate"] = proj.print_estimate_for_state(state, meta.get("totals") or {})
         info["parts"] = [{"name": p["name"], "bbox_mm": p["bbox_mm"], "mass_g": p["mass_g"]} for p in meta.get("parts", [])]
-    return info
+    return _with_viewer(project, info)
 
 
 def action_template(kind: str = "minimal") -> str:

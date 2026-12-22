@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "claude-3d-builds"
-version = "1.0.0"
+version = "1.1.0"
 description = "Open, agent-agnostic reimplementation of the Claude 3D Builds workflow: parametric CAD, renders, physics checks, stress estimates, and 3D-print / sheet exports."
 readme = "README.md"
 requires-python = ">=3.11"

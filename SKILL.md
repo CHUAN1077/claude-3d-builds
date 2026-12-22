@@ -87,6 +87,9 @@ Rules:
 - `claude3d render` writes `out/views_vN.png` (iso, front, right, top). **Open the image**
   when your agent can view images. Use `--views`, `--section z=12`, `--explode 1`,
   `--grid`, `--wireframe`, and `--compare VERSION` (red = old, green = new).
+- On a desktop, a live viewer window opens automatically and re-renders after every
+  build, `set` or `restore`. Do not wait for it or try to control it; it does not block
+  commands. Set `CLAUDE3D_NO_VIEWER=1` to turn it off.
 - `claude3d measure --thickness` reports size, mass, validity, watertightness and
   wall-thickness percentiles. Look for thin walls (below about 0.8 mm) and invalid solids.
 - Change a named size with `claude3d set width=70 -m "wider"` (or `claude3d build --set width=70`).
@@ -156,6 +159,7 @@ claude3d set key=value [key=value ...] [-m TEXT]
 claude3d params | parts | info | versions
 claude3d measure [--thickness] [--samples N]
 claude3d render [--views iso,front,right,top] [--section z=12] [--explode 1] [--compare N]
+claude3d viewer [--view iso|front|right|top] [--wireframe] [--grid]
 claude3d try tip|clearance|insert [options]
 claude3d stress --part NAME --load 20N [--dir -x] [--axis z] [--fix min] [--sustained]
 claude3d export [--format all|stl,3mf,step,svg,dxf,pdf] [--out DIR]
@@ -177,6 +181,7 @@ When the claude3d MCP server is connected, the tools are `claude3d_init`,
 `claude3d_versions`, `claude3d_restore`, `claude3d_plan`, `claude3d_meta`, `claude3d_info`.
 Each takes an optional `project` folder; by default they use the server's working folder
 or the nearest parent with `build.json`. Tool results include file paths under `out/`.
+A live viewer window opens automatically on a desktop and re-renders after every build.
 
 ## Honesty rules
 
