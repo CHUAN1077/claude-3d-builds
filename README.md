@@ -32,7 +32,7 @@ It ships in four forms at once:
 Requires Python 3.11+ (tested on 3.12).
 
 ```bash
-git clone https://github.com/OWNER/claude-3d-builds && cd claude-3d-builds
+git clone https://github.com/firebear732-lang/claude-3d-builds && cd claude-3d-builds
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e .
 export PATH="$PWD/.venv/bin:$PATH"
@@ -75,7 +75,7 @@ claude3d export --format all
 ### Claude Code (plugin)
 
 ```text
-/plugin marketplace add OWNER/claude-3d-builds
+/plugin marketplace add firebear732-lang/claude-3d-builds
 /plugin install claude-3d-builds@claude-3d-builds
 ```
 
@@ -84,11 +84,11 @@ The plugin loads the skill and starts the MCP server through `bin/claude3d-mcp`.
 ### Any Agent Skills agent (Codex, Cursor, Gemini CLI, OpenCode, ...)
 
 ```bash
-npx skills add OWNER/claude-3d-builds --skill claude-3d-builds
+npx skills add firebear732-lang/claude-3d-builds --skill claude-3d-builds
 ```
 
 Or copy `skills/claude-3d-builds/` into your agent's skills folder, or simply point
-the agent at `SKILL.md`. The CLI must be installed (`uv tool install "git+https://github.com/OWNER/claude-3d-builds"`
+the agent at `SKILL.md`. The CLI must be installed (`uv tool install "git+https://github.com/firebear732-lang/claude-3d-builds"`
 or `pip install .` from a clone).
 
 ### Any MCP agent
@@ -106,7 +106,7 @@ Add this to your MCP config (Claude Desktop, Cursor, Windsurf, Codex, ...):
 }
 ```
 
-If the CLI is not on PATH, use `uvx --from "git+https://github.com/OWNER/claude-3d-builds" claude3d mcp`.
+If the CLI is not on PATH, use `uvx --from "git+https://github.com/firebear732-lang/claude-3d-builds" claude3d mcp`.
 If the MCP server is launched from the folder of your project, tools use it by default;
 otherwise pass `project` (or set the working directory there).
 

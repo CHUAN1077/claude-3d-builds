@@ -12,5 +12,5 @@ fi
 if command -v uv >/dev/null 2>&1; then
   exec uv run --quiet --directory "$DIR" claude3d mcp
 fi
-echo "claude3d is not installed. Install it: pip install 'git+https://github.com/OWNER/claude-3d-builds' (or uv tool install)" >&2
+echo "claude3d is not installed. Install it: pip install 'git+https://github.com/firebear732-lang/claude-3d-builds' (or uv tool install)" >&2
 exit 1

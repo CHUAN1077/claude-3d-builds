@@ -19,8 +19,8 @@ All lengths are **millimeters**. All loads are **newtons** or **kilograms**.
 Run `claude3d --version` first.
 
 - If it is missing, install it from the repo:
-  `uv tool install "git+https://github.com/OWNER/claude-3d-builds"` or
-  `pip install "git+https://github.com/OWNER/claude-3d-builds"` (run from a clone: `uv pip install -e .`).
+  `uv tool install "git+https://github.com/firebear732-lang/claude-3d-builds"` or
+  `pip install "git+https://github.com/firebear732-lang/claude-3d-builds"` (run from a clone: `uv pip install -e .`).
 - If `claude3d` is on PATH but the MCP tools are also listed (claude3d_*), you may use
   either the CLI or the MCP tools. They do the same work.
 
