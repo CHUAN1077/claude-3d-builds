@@ -1,0 +1,35 @@
+{
+  "schema": "claude3d/1",
+  "name": "Headphone hook",
+  "description": "Clamp-on headphone hook for a 28 mm desk. Orange PLA on a Bambu A1 mini.",
+  "process": "fdm",
+  "material": "PLA",
+  "material_properties": {},
+  "printer": {
+    "bed_mm": [
+      180,
+      180,
+      180
+    ],
+    "nozzle_mm": 0.4,
+    "name": "bambu-a1-mini"
+  },
+  "print": {
+    "walls": 3,
+    "infill_pct": 20,
+    "supports": "auto",
+    "orientation": ""
+  },
+  "params": {},
+  "colors": {},
+  "version": 0,
+  "versions": [],
+  "parts": [],
+  "totals": {},
+  "tests": [],
+  "shopping_list": [],
+  "steps": [],
+  "notes": "",
+  "created": "2026-12-22T20:59:32Z",
+  "updated": "2026-12-22T20:59:32Z"
+}

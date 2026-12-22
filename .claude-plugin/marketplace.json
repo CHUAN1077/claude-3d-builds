@@ -1,0 +1,14 @@
+{
+  "name": "claude-3d-builds",
+  "owner": {
+    "name": "claude-3d-builds contributors"
+  },
+  "plugins": [
+    {
+      "name": "claude-3d-builds",
+      "source": "./",
+      "description": "Design it. Try it. Build it. Parametric 3D CAD, renders, physics checks, stress estimates and exports for any agent.",
+      "version": "1.0.0"
+    }
+  ]
+}

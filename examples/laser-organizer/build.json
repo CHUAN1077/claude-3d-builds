@@ -1,0 +1,35 @@
+{
+  "schema": "claude3d/1",
+  "name": "Laser desk organizer",
+  "description": "Slot-together desk organizer cut from 3 mm plywood.",
+  "process": "laser",
+  "material": "Plywood",
+  "material_properties": {},
+  "printer": {
+    "bed_mm": [
+      220,
+      220,
+      250
+    ],
+    "nozzle_mm": 0.4,
+    "name": "generic"
+  },
+  "print": {
+    "walls": 3,
+    "infill_pct": 20,
+    "supports": "not needed",
+    "orientation": ""
+  },
+  "params": {},
+  "colors": {},
+  "version": 0,
+  "versions": [],
+  "parts": [],
+  "totals": {},
+  "tests": [],
+  "shopping_list": [],
+  "steps": [],
+  "notes": "",
+  "created": "2026-12-22T20:59:33Z",
+  "updated": "2026-12-22T20:59:33Z"
+}

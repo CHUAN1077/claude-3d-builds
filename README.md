@@ -1,0 +1,234 @@
+# Claude 3D Builds — open plugin for any agent
+
+**Design it. Try it. Build it.**
+
+A clean-room, agent-agnostic reimplementation of the Claude 3D Builds workflow.
+It gives any coding agent a full 3D design loop: parametric CAD written as code,
+rendered previews it can look at, physics and stress estimates, version history,
+and STL / 3MF / STEP and cutting-template exports.
+
+> Not affiliated with, endorsed by, or connected to Anthropic. "Claude" is a
+> trademark of Anthropic. This project only reimplements the published workflow
+> in the open, using open-source geometry tools. See
+> [docs/REVERSE-ENGINEERING.md](docs/REVERSE-ENGINEERING.md).
+
+## What you get
+
+| Stage | What the agent can do |
+|---|---|
+| **Design it** | Start a project with a process, material and printer profile. Write `model.py` with [build123d](https://build123d.readthedocs.io/): named `PARAMS`, `COLORS`, `build(p)` returning solids. Change sizes by name; every build is a new version. |
+| **Try it** | Render sheets (iso, front, right, top, section cuts, exploded views, version compare, wireframe). Measure size, volume, mass, validity, watertightness, wall thickness. Tipping / sliding, clearance / overlap, and slide-in jam checks. Beam-theory stress with heat map, deflection, safety factor and failure load. |
+| **Build it** | STL (per part + combined), 3MF (colors, bed layout, print metadata), STEP (exact B-rep), 1:1 SVG/DXF outlines and A4 PDF templates for flat parts, rough print estimate, `BUILD.md` with shopping list, steps and check results. |
+
+It ships in four forms at once:
+
+1. **A skill** (`SKILL.md`, Agent Skills format) that teaches an agent the workflow. Works in Claude Code, Codex, Cursor, Gemini CLI, OpenCode, and any agent that reads skill files.
+2. **An MCP server** (`claude3d mcp`) with 14 tools over stdio JSON-RPC — no extra dependencies.
+3. **A CLI** (`claude3d init|build|set|render|measure|try|stress|export|plan|...`).
+4. **A Python library** (`claude3d.actions`, `claude3d.project`, ...).
+
+## Quick start
+
+Requires Python 3.11+ (tested on 3.12).
+
+```bash
+git clone https://github.com/OWNER/claude-3d-builds && cd claude-3d-builds
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e .
+export PATH="$PWD/.venv/bin:$PATH"
+```
+
+Then build the included example (a clamp-style headphone hook):
+
+```bash
+claude3d init "Desk hook" --template hook --process fdm --material PLA --printer bambu-a1-mini -d "Clamp hook for a 28 mm desk"
+claude3d build
+claude3d render                       # out/views_v1.png
+claude3d measure --thickness
+claude3d set arm=70 -m "longer arm"   # v2
+claude3d try tip --dir +x --height 55 --loads 0.35kg,0.45kg
+claude3d stress --part body --load 10N --dir -y --axis z
+claude3d export --format all
+claude3d plan                         # BUILD.md
+```
+
+Or try the scripted walkthrough: `scripts/demo.sh`.
+
+## Examples
+
+Ready-to-build projects are in `examples/`:
+
+- `examples/hook` — clamp-on headphone hook (FDM, PLA).
+- `examples/stand` — phone stand (FDM, PETG).
+- `examples/laser-organizer` — slot-together desk organizer cut from 3 mm plywood; exports 1:1 SVG/DXF outlines and an A4 PDF template.
+
+Copy one, then build and export it:
+
+```bash
+cp -r examples/laser-organizer my-organizer && cd my-organizer
+claude3d build
+claude3d export --format all
+```
+
+## Install in your agent
+
+### Claude Code (plugin)
+
+```text
+/plugin marketplace add OWNER/claude-3d-builds
+/plugin install claude-3d-builds@claude-3d-builds
+```
+
+The plugin loads the skill and starts the MCP server through `bin/claude3d-mcp`.
+
+### Any Agent Skills agent (Codex, Cursor, Gemini CLI, OpenCode, ...)
+
+```bash
+npx skills add OWNER/claude-3d-builds --skill claude-3d-builds
+```
+
+Or copy `skills/claude-3d-builds/` into your agent's skills folder, or simply point
+the agent at `SKILL.md`. The CLI must be installed (`uv tool install "git+https://github.com/OWNER/claude-3d-builds"`
+or `pip install .` from a clone).
+
+### Any MCP agent
+
+Add this to your MCP config (Claude Desktop, Cursor, Windsurf, Codex, ...):
+
+```json
+{
+  "mcpServers": {
+    "claude3d": {
+      "command": "claude3d",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+If the CLI is not on PATH, use `uvx --from "git+https://github.com/OWNER/claude-3d-builds" claude3d mcp`.
+If the MCP server is launched from the folder of your project, tools use it by default;
+otherwise pass `project` (or set the working directory there).
+
+### Python
+
+```python
+from claude3d import actions
+actions.action_init("my-build", "Bracket", template="minimal")
+actions.action_build("my-build", "first version")
+actions.action_render("my-build")
+```
+
+## CLI reference
+
+| Command | Purpose |
+|---|---|
+| `init NAME` | Create `build.json` + starter `model.py` (`--template minimal\|hook\|stand\|empty`, `--process`, `--material`, `--printer`, `--bed X Y Z`, `--nozzle`). |
+| `build` | Run `model.py`, check solids, snapshot `versions/vN/`, export part STLs, update state. `--set key=value`, `-m "note"`. |
+| `set key=value ...` | Change named `PARAMS` values and rebuild as a new version. |
+| `params`, `parts`, `info`, `versions` | Inspect the project and saved versions. |
+| `measure` | Size, volume, mass, validity, watertightness, `--thickness` wall estimate. |
+| `render` | Multi-view PNG sheet. `--views`, `--section z=12`, `--explode 1`, `--grid`, `--wireframe`, `--compare N`, `--out FILE`. |
+| `try tip` | Static tipping / sliding: `--dir +x`, `--height MM`, `--loads 0.35kg,0.45kg`, `--friction 0.4`. |
+| `try clearance` | Gap or boolean overlap between two parts: `--a base --b lid`. |
+| `try insert` | Slide one part along a path: `--part lid --into body --dir +z --distance 30`. |
+| `stress` | Beam-theory estimate: `--part body --load 20N --dir -x [--axis z] [--fix min\|max] [--sustained] [--material PETG]`. |
+| `export` | `--format stl,3mf,step,svg,dxf,pdf` (or `all`), `--out DIR`. |
+| `plan` | Write `BUILD.md` (parts, print plan, shopping list, steps, checks, limits). |
+| `meta` | Set `steps`, `shopping_list`, `notes`, `print`, `description`, `material`, `process`, `printer`, `colors`, `material_properties`. |
+| `restore N` | Restore an older version's `model.py` and overrides, rebuilt as a new version. |
+| `catalog` | List materials, printers, processes and templates. |
+| `template` | Print a starter model. |
+| `mcp` | Run the stdio MCP server. |
+
+Global options on most commands: `-C DIR` (project folder), `--json` (machine-readable output).
+
+## The model file
+
+```python
+from build123d import *
+
+PARAMS = {"length": 90.0, "width": 24.0, "thick": 6.0}
+COLORS = {"body": "#4f8ef7"}
+
+def build(p):
+    body = Box(p["length"], p["width"], p["thick"])
+    return {"body": body}
+```
+
+- `build(p)` returns a build123d `Shape` (named `part`) or a dict `{name: Shape}`.
+- Dict values may be `{"shape": solid, "color": "#rrggbb"}`.
+- Parts are checked for positive volume, valid B-rep, and watertight mesh.
+- `PARAMS` keys are the public API of the model: agents change them with `set`, and
+  every snapshot saves `params.json`.
+
+## Checks: how they work and what they do not do
+
+| Check | Model | Good for | Not for |
+|---|---|---|---|
+| `try tip` | Rigid-body statics: support convex hull of bottom contact points, centre of mass from mesh volume, `F_tip = W·r/h`, `F_slide = μW`, tipping angle. | "Does my lamp tip when pushed at screen height?" | Dynamic impacts, soft feet, sloped floors. |
+| `try clearance` | Boolean intersection volume (manifold3d) + sampled minimum distance (trimesh). | Gaps, overlaps, fit checks between printed parts. | Print tolerance is not included; add 0.2–0.4 mm per side. |
+| `try insert` | Moves the part in steps along a straight path and reports the first colliding step. | "Does the lid slide on without hitting a rib?" | Rotation, flexible snap fits, assembly sequence. |
+| `stress` | Cantilever beam theory on cross-sections cut along the beam axis: area, centroid, second moment `I`, extreme fibre `c`; `σ = M·c/I`, `δ = ∫M(L−s)/(EI) ds`; safety factor against material strength (with creep factor for sustained loads). | First-order "is this arm in the right ballpark?" check with a heat map. | Stress concentrations, shear, buckling, layer adhesion, fatigue, joints, nonlinear or multi-part loads. **Not FEA, not verified.** |
+
+Material values (`claude3d catalog`) are typical handbook / datasheet figures for
+generic grades, not specific filament or resin brands. Override them per project with
+`material_properties` or per test with `--modulus` / `--strength`.
+
+> Stress and try-it results are early estimates. Test real load-bearing and
+> safety-critical parts before you trust a load.
+
+## Exports
+
+| Format | Contents | Notes |
+|---|---|---|
+| STL | `out/stl/<part>.stl` and `<name>_all.stl` | Shape only; no units, no colors. |
+| 3MF | `out/3mf/<name>.3mf` | Multi-object 3MF core spec with per-part colors, shelf-packed bed layout, and print metadata in `Metadata/claude3d.json`. Print settings are hints, not slicer projects. |
+| STEP | `out/step/<part>.step` and `<name>.step` | Exact B-rep with names and colors. No feature history; deleted features can leave traces. |
+| SVG / DXF | `out/templates/<name>_outlines.svg/.dxf` | 1:1 outlines of flat XY parts with holes. |
+| PDF | `out/templates/<name>_templates.pdf` | A4 pages with 50 mm check bar, for paper or cardboard templates. |
+| JSON | `out/print.json` | Material, printer, print settings, rough estimate, file notes. |
+
+Templates only include parts that are flat along Z (thickness ≤ 0.5 × the smaller
+XY size). Other parts are skipped with a warning.
+
+## Repository layout
+
+```
+.claude-plugin/plugin.json     Claude Code plugin manifest
+.claude-plugin/marketplace.json
+.mcp.json                      MCP server config for the plugin
+bin/claude3d-mcp               launcher: installed CLI, local .venv, or uv run
+skills/claude-3d-builds/SKILL.md   skill for Agent Skills agents (copy of SKILL.md)
+SKILL.md                       same skill at the repo root
+src/claude3d/
+  actions.py   shared high-level actions (CLI + MCP)
+  cli.py       argparse CLI
+  mcp.py       stdio JSON-RPC MCP server
+  project.py   state, model execution, snapshots, meshes
+  templates.py starter models
+  materials.py materials, printers, print estimate
+  measure.py   sizes + wall thickness
+  render.py    software rasterizer (numpy + Pillow)
+  physics.py   tip / clearance / insert
+  stress.py    beam-theory stress + deflection
+  export.py    STL, 3MF, STEP, SVG/DXF/PDF templates, print.json
+  plan.py      BUILD.md
+  util.py      shared helpers
+examples/      hook, phone stand, laser-cut desk organizer
+scripts/demo.sh
+docs/REVERSE-ENGINEERING.md
+tests/
+```
+
+## Development
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[dev]"
+.venv/bin/python -m pytest
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE). Not affiliated with Anthropic.

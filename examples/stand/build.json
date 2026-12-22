@@ -1,0 +1,35 @@
+{
+  "schema": "claude3d/1",
+  "name": "Phone stand",
+  "description": "Phone stand for a phone up to 80 mm wide. PETG on a Prusa MK4S.",
+  "process": "fdm",
+  "material": "PETG",
+  "material_properties": {},
+  "printer": {
+    "bed_mm": [
+      250,
+      210,
+      220
+    ],
+    "nozzle_mm": 0.4,
+    "name": "prusa-mk4s"
+  },
+  "print": {
+    "walls": 3,
+    "infill_pct": 20,
+    "supports": "auto",
+    "orientation": ""
+  },
+  "params": {},
+  "colors": {},
+  "version": 0,
+  "versions": [],
+  "parts": [],
+  "totals": {},
+  "tests": [],
+  "shopping_list": [],
+  "steps": [],
+  "notes": "",
+  "created": "2026-12-22T20:59:33Z",
+  "updated": "2026-12-22T20:59:33Z"
+}

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Start the claude3d MCP server (stdio).
+# Order: installed claude3d -> local .venv -> uv run from this repo.
+set -e
+DIR="$(cd "$(dirname "$0")/.." && pwd)"
+if command -v claude3d >/dev/null 2>&1; then
+  exec claude3d mcp
+fi
+if [ -x "$DIR/.venv/bin/claude3d" ]; then
+  exec "$DIR/.venv/bin/claude3d" mcp
+fi
+if command -v uv >/dev/null 2>&1; then
+  exec uv run --quiet --directory "$DIR" claude3d mcp
+fi
+echo "claude3d is not installed. Install it: pip install 'git+https://github.com/OWNER/claude-3d-builds' (or uv tool install)" >&2
+exit 1
