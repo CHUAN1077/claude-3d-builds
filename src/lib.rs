@@ -2,6 +2,7 @@ pub mod actions;
 pub mod brep;
 pub mod cli;
 pub mod export;
+pub mod import;
 pub mod materials;
 pub mod mcp;
 pub mod measure;

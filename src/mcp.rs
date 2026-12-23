@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PROTOCOL: &str = "2025-06-18";
 pub const VERSION: &str = "2.0.0";
-pub const SERVER_INSTRUCTIONS: &str = "claude3d recreates the Claude 3D Builds workflow for any agent. Use claude3d_init to start a project, write or edit model.rhai with Rhai (params map, optional colors map, fn build(p) returning named solids), claude3d_build to create a version, claude3d_render, claude3d_measure and claude3d_check to inspect it, claude3d_try / claude3d_stress to test it, and claude3d_export / claude3d_plan to build it. Rhai helpers screw_hole, screw_boss, heat_set_insert and snap_hook make fasteners and snap fits. A live viewer window opens automatically on the desktop and re-renders after every build. All dimensions are millimeters.";
+pub const SERVER_INSTRUCTIONS: &str = "claude3d recreates the Claude 3D Builds workflow for any agent. Use claude3d_init to start a project, write or edit model.rhai with Rhai (params map, optional colors map, fn build(p) returning named solids), claude3d_import to load a .stl or .3mf file as an editable model, claude3d_build to create a version, claude3d_render, claude3d_measure and claude3d_check to inspect it, claude3d_try / claude3d_stress to test it, and claude3d_export / claude3d_plan to build it. In Rhai use import_stl(path) or import_3mf(path) / import_3mf_parts(path), then edit with scale(shape, sx, sy, sz), rotate(shape, axis, degrees), rotate_x/y/z, translate, bounds and booleans (+, -, *, union, cut, intersect). Rhai helpers screw_hole, screw_boss, heat_set_insert and snap_hook make fasteners and snap fits. A live viewer window opens automatically on the desktop and re-renders after every build. All dimensions are millimeters.";
 
 fn schema(props: Value, required: &[&str]) -> Value {
     json!({
@@ -60,6 +60,15 @@ pub fn tools() -> Vec<Value> {
             ("inputSchema", schema(obj(vec![
                 ("kind", obj(vec![("type", json!("string")), ("enum", json!(["minimal", "hook", "stand", "empty"]))])),
             ]), &[])),
+        ]),
+        obj(vec![
+            ("name", json!("claude3d_import")),
+            ("description", json!("Import a .stl or .3mf file into the project as an editable model. Copies the file to imports/, writes model.rhai with scale_x/scale_y/scale_z, rotation_z and offset_x/y/z params, and builds v1. For multi-part 3MF files each object becomes a named part. Use --force / force to replace an existing model.rhai.")),
+            ("inputSchema", schema(obj(vec![
+                ("project", project_opt()),
+                ("file", obj(vec![("type", json!("string")), ("description", json!("Path to a .stl or .3mf file (absolute, relative to the working folder, or relative to the project)."))])),
+                ("force", obj(vec![("type", json!("boolean")), ("description", json!("Replace an existing model.rhai."))])),
+            ]), &["file"])),
         ]),
         obj(vec![
             ("name", json!("claude3d_build")),
@@ -279,6 +288,12 @@ fn tool_call(name: &str, args: &Map<String, Value>) -> Result<Value> {
     }
     let project = root(args)?;
     match name {
+        "claude3d_import" => {
+            let Some(file) = arg_str(args, "file") else {
+                return err("Missing required argument: file.");
+            };
+            actions::action_import(&project, &file, arg_bool(args, "force", false))
+        }
         "claude3d_build" => {
             let params = args.get("set").and_then(|v| v.as_object()).cloned();
             actions::action_build(

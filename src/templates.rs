@@ -13,6 +13,8 @@ const GUIDE: &str = r#"// Parametric model for this build.
 // Units are millimeters. Put the part on the XY plane (Z up) when you can.
 // Fastener helpers: screw_hole(part,x,y,d,depth), screw_boss(...), heat_set_insert(...),
 // snap_hook(...), screw_clearance_diameter(nominal).
+// Import helpers: import_stl(path), import_3mf(path), import_3mf_parts(path),
+// scale(shape,sx,sy,sz), rotate(shape,"x"|"y"|"z",deg), rotate_x/y/z(shape,deg), bounds(shape).
 "#;
 
 pub fn minimal() -> String {

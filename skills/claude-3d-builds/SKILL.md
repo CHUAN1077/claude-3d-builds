@@ -61,12 +61,19 @@ Rules:
 - Shapes come from `box(w, d, h)`, `cylinder(r, h)`, `sphere(r)`, `cone(r1, r2, h)`,
   `rounded_rect_extrude(w, d, r, h)`, `extrude_polygon(points, h)`,
   `extrude_xz(points, width)`, and `translate(shape, x, y, z)`.
+- Import meshes with `import_stl(path)`, `import_3mf(path)` (all parts combined) or
+  `import_3mf_parts(path)` (map of `name -> Shape`). Paths are relative to the project
+  folder or absolute.
+- Edit shapes with `scale(shape, sx, sy, sz)` or `scale(shape, factor)` (about the origin),
+  `rotate(shape, "x"|"y"|"z", degrees)`, `rotate_x/y/z(shape, degrees)`, and
+  `bounds(shape)`, which returns `#{min:[x,y,z], max:[x,y,z], size:[x,y,z]}`.
 - Use `+` to union, `-` to cut, `*` to intersect. Fuse touching shapes so each part
   is one closed solid with positive volume.
 - Use `params` for every size the user may want to change. Use `set` to change
   them, not hand edits to numbers inside `build(p)`.
 - Use `colors` for part colors. The user can override colors in `build.json`.
-- Keep the model deterministic and fast. No file or network reads in `model.rhai`.
+- Keep the model deterministic and fast. No network reads. Read project files only
+  through `import_stl` / `import_3mf` / `import_3mf_parts`.
 
 ## Workflow
 
@@ -84,6 +91,11 @@ Rules:
 
    Templates: `minimal` (plate), `hook` (clamp headphone hook), `stand` (phone stand),
    `empty` (blank starter). Use `claude3d template --kind hook` to print one.
+   To start from an existing mesh, run `claude3d import FILE.stl` or `claude3d import FILE.3mf`.
+   It copies the file into `imports/`, writes `model.rhai` with editable params
+   (`scale_x`, `scale_y`, `scale_z`, `rotation_z`, `offset_x`, `offset_y`, `offset_z`)
+   and builds v1. Multi-part 3MF files give one part per object. Use `--force` to
+   replace an existing `model.rhai`; an edited project is not overwritten without it.
 3. Edit `model.rhai` (or write it from scratch) and list the key parameters in `params`.
 4. Build: `claude3d build -m "first version"`.
 
@@ -163,6 +175,7 @@ clearance) and rebuild. Then run the check again.
 ```
 claude3d init NAME [-d TEXT] [--process fdm|sla|laser|wood|cardboard|general]
               [--material PLA] [--printer bambu-a1-mini] [--bed X Y Z] [--template hook]
+claude3d import FILE.stl|FILE.3mf [--force]
 claude3d build [-m TEXT] [--set key=value ...]
 claude3d set key=value [key=value ...] [-m TEXT]
 claude3d params | parts | info | versions
@@ -186,7 +199,7 @@ Run `claude3d <command> --help` for details.
 ## MCP tools
 
 When the claude3d MCP server is connected, the tools are `claude3d_init`,
-`claude3d_template`, `claude3d_build`, `claude3d_set`, `claude3d_measure`,
+`claude3d_template`, `claude3d_import`, `claude3d_build`, `claude3d_set`, `claude3d_measure`,
 `claude3d_render`, `claude3d_try`, `claude3d_stress`, `claude3d_export`,
 `claude3d_check`, `claude3d_versions`, `claude3d_restore`, `claude3d_plan`, `claude3d_meta`, `claude3d_info`.
 Each takes an optional `project` folder; by default they use the server's working folder

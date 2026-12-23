@@ -4,6 +4,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use tempfile::tempdir;
+use claude3d::mesh::{box_shape, write_stl};
 
 fn bin() -> String {
     env!("CARGO_BIN_EXE_claude3d").to_string()
@@ -193,8 +194,8 @@ fn mcp_stdio_flow() {
 
     let tools = by_id(2);
     let names: Vec<String> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    assert_eq!(names.len(), 15, "{names:?}");
-    for want in ["claude3d_init", "claude3d_build", "claude3d_set", "claude3d_measure", "claude3d_check", "claude3d_render", "claude3d_try", "claude3d_stress", "claude3d_export", "claude3d_versions", "claude3d_restore", "claude3d_plan", "claude3d_meta", "claude3d_info", "claude3d_template"] {
+    assert_eq!(names.len(), 16, "{names:?}");
+    for want in ["claude3d_init", "claude3d_import", "claude3d_build", "claude3d_set", "claude3d_measure", "claude3d_check", "claude3d_render", "claude3d_try", "claude3d_stress", "claude3d_export", "claude3d_versions", "claude3d_restore", "claude3d_plan", "claude3d_meta", "claude3d_info", "claude3d_template"] {
         assert!(names.iter().any(|n| n == want), "missing tool {want}");
     }
     let init_tool = by_id(3);
@@ -241,4 +242,48 @@ fn mcp_stdio_flow() {
     assert_eq!(ckj["version"], 1);
     // Every tool call succeeds when the project is passed explicitly.
     assert_eq!(resps.len(), 16, "expected 16 responses (15 requests + parse error)");
+}
+
+
+#[test]
+fn cli_import_stl_and_edit_params() {
+    let tmp = tempdir().unwrap();
+    let base = tmp.path();
+    let root = base.join("import-cli");
+    let rs = root.to_string_lossy().to_string();
+    ok(base, &["init", "Import CLI", "-C", &rs, "--template", "empty"]);
+
+    let src = base.join("bracket.stl");
+    write_stl(&src, &box_shape(30.0, 20.0, 10.0).mesh()).unwrap();
+    let src_str = src.to_string_lossy().to_string();
+
+    let out = ok(base, &["import", &src_str, "-C", &rs, "--json"]);
+    let d: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(d["file"], "imports/bracket.stl");
+    assert_eq!(d["parts"], serde_json::json!(["bracket"]));
+    assert_eq!(d["build"]["version"], 1);
+    assert_eq!(d["build"]["parts"][0]["name"], "bracket");
+    assert!(root.join("imports/bracket.stl").is_file());
+    let model = fs::read_to_string(root.join("model.rhai")).unwrap();
+    assert!(model.contains("import_stl(\"imports/bracket.stl\")"), "{model}");
+
+    let out = ok(base, &["set", "scale_x=2", "rotation_z=0", "-C", &rs, "--json"]);
+    let d: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(d["version"], 2);
+    let bb = d["parts"][0]["bbox_mm"].as_array().unwrap();
+    assert!((bb[0].as_f64().unwrap() - 60.0).abs() < 0.05, "{d}");
+
+    let out = ok(base, &["params", "-C", &rs, "--json"]);
+    let params: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(params["defaults"]["scale_x"], 1.0);
+    assert_eq!(params["overrides"]["scale_x"], 2.0);
+
+    // Without --force an edited project is not overwritten.
+    let o = run(base, &["import", &src_str, "-C", &rs]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("--force"));
+    let out = ok(base, &["import", &src_str, "-C", &rs, "--force"]);
+    assert!(out.contains("Imported imports/bracket.stl"), "{out}");
+    assert!(out.contains("Built v3"), "{out}");
+    assert!(out.contains("scale_x"), "{out}");
 }

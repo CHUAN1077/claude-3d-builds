@@ -19,7 +19,7 @@ runtime and no CAD library install.
 
 | Stage | What the agent can do |
 |---|---|
-| **Design it** | Start a project with a process, material and printer profile. Write `model.rhai` with an embedded [Rhai](https://rhai.rs) script: `params`, `colors`, and `fn build(p)` returning solids. Fastener helpers: `screw_hole`, `screw_boss`, `heat_set_insert`, `snap_hook` and `screw_clearance_diameter`. Change sizes by name; every build is a new version. |
+| **Design it** | Start a project with a process, material and printer profile. Write `model.rhai` with an embedded [Rhai](https://rhai.rs) script: `params`, `colors`, and `fn build(p)` returning solids. Fastener helpers: `screw_hole`, `screw_boss`, `heat_set_insert`, `snap_hook` and `screw_clearance_diameter`. Import `.stl` and `.3mf` meshes with `claude3d import FILE` or `import_stl` / `import_3mf` / `import_3mf_parts`, then edit with `scale`, `rotate` / `rotate_x/y/z`, `translate`, `bounds` and booleans. Change sizes by name; every build is a new version. |
 | **Try it** | Render sheets (iso, front, right, top, section cuts, exploded views, version compare, wireframe). Measure size, volume, mass, validity, watertightness, wall thickness. Print check with printer profiles (bed fit, thin walls, overhangs). Tipping / sliding, clearance / overlap, and slide-in jam checks. Beam-theory stress with heat map, deflection, safety factor and failure load. |
 | **Build it** | STL (per part + combined), 3MF (colors, bed layout, print metadata), STEP (analytic planar faces and cylinders with editable sketches, faceted fallback, names and colors), 1:1 SVG/DXF outlines and A4 PDF templates for flat parts, rough print estimate, `BUILD.md` with shopping list, steps and check results. |
 | **Live viewer** | A viewer window opens automatically while you work and re-renders after every build, parameter change, restore or render. Drag to rotate, scroll to zoom, switch views, grid, wireframe, section cut, explode, compare the previous version, and click a part to read its name and size. |
@@ -27,8 +27,8 @@ runtime and no CAD library install.
 It ships in four forms at once:
 
 1. **A skill** (`SKILL.md`, Agent Skills format) that teaches an agent the workflow. Works in Claude Code, Codex, Cursor, Gemini CLI, OpenCode, and any agent that reads skill files.
-2. **An MCP server** (`claude3d mcp`) with 15 tools over stdio JSON-RPC.
-3. **A CLI** (`claude3d init|build|set|render|measure|try|stress|export|plan|...`).
+2. **An MCP server** (`claude3d mcp`) with 16 tools over stdio JSON-RPC.
+3. **A CLI** (`claude3d init|import|build|set|render|measure|try|stress|export|plan|...`).
 4. **A Rust library** (crate `claude3d`: `actions`, `project`, `render`, `physics`, `stress`, `export`, `viewer`, ...).
 
 ## Quick start
@@ -56,6 +56,35 @@ claude3d plan                         # BUILD.md
 ```
 
 Or try the scripted walkthrough: `scripts/demo.sh`.
+
+## Import STL and 3MF models
+
+Start a project, then import a mesh and edit it as a normal parametric project:
+
+```bash
+claude3d init "Bracket" --template empty
+claude3d import ~/Models/bracket.stl          # copies to imports/bracket.stl, writes model.rhai, builds v1
+claude3d set scale_x=1.2                      # builds v2
+claude3d build -m "edits"                     # after editing model.rhai
+```
+
+`import` copies the file into `imports/`, writes `model.rhai` with editable params
+(`scale_x`, `scale_y`, `scale_z`, `rotation_z`, `offset_x`, `offset_y`, `offset_z`)
+and builds v1. A multi-part 3MF file gives one part per object. `--force` replaces an
+existing `model.rhai`; without it, an edited project is left alone.
+
+In `model.rhai`:
+
+- `import_stl("imports/part.stl")` returns a Shape. `import_3mf(path)` returns all parts
+  combined; `import_3mf_parts(path)` returns a map of `name -> Shape`.
+- `scale(s, sx, sy, sz)` or `scale(s, factor)` scales about the origin.
+- `rotate(s, "x"|"y"|"z", degrees)` and `rotate_x/y/z(s, degrees)` rotate about an axis.
+- `translate(s, x, y, z)` moves a shape. `bounds(s)` returns `#{min:[x,y,z], max:[x,y,z], size:[x,y,z]}`.
+- Booleans (`+`, `-`, `*`, `union`, `cut`, `intersect`) and the fastener helpers work on
+  imported meshes, so you can add holes, bosses and cut the mesh into new parts.
+
+3MF import handles millimeter, centimeter, inch, foot, meter and micron units, build and
+component transforms, nested components, and external production `.model` parts.
 
 ## Live viewer
 

@@ -6,10 +6,10 @@ use crate::mesh::{
     snap_hook_shape, sphere_shape, Shape, V3,
 };
 use crate::util::{err, palette_color, safe_name, Result};
-use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
+use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Position, Scope};
 use rhai::Map as RhaiMap;
 use serde_json::{Map as JsonMap, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const META_TAIL: &str = r#"
 let __c3d_params = if is_def_var("params") { params } else { #{} };
@@ -56,11 +56,140 @@ fn parse_points(v: &Dynamic) -> std::result::Result<Vec<(f64, f64)>, Box<EvalAlt
     Ok(out)
 }
 
-fn build_engine() -> Engine {
+fn resolve_import_path(root: &Path, path: &str) -> PathBuf {
+    let p = crate::project::expand_tilde(Path::new(path));
+    if p.is_absolute() {
+        p
+    } else {
+        root.join(p)
+    }
+}
+
+fn do_rotate(
+    shape: Shape,
+    axis: V3,
+    degrees: Dynamic,
+) -> std::result::Result<Shape, Box<EvalAltResult>> {
+    let deg = dyn_f64(&degrees)?;
+    if !deg.is_finite() {
+        return Err(rerr("Rotation angle must be finite."));
+    }
+    Ok(shape.rotated(axis, deg))
+}
+
+fn v3_array(v: V3) -> Array {
+    vec![
+        Dynamic::from(v.x),
+        Dynamic::from(v.y),
+        Dynamic::from(v.z),
+    ]
+}
+
+fn build_engine(project: &Path) -> Engine {
     let mut engine = Engine::new();
     engine.on_print(|_| {});
     engine.on_debug(|_, _, _| {});
     engine.register_type_with_name::<Shape>("Shape");
+
+    let root_stl = project.to_path_buf();
+    engine.register_fn(
+        "import_stl",
+        move |path: ImmutableString| -> std::result::Result<Shape, Box<EvalAltResult>> {
+            let p = resolve_import_path(&root_stl, &path.to_string());
+            crate::import::import_stl_shape(&p).map_err(rerr)
+        },
+    );
+    let root_3mf = project.to_path_buf();
+    engine.register_fn(
+        "import_3mf",
+        move |path: ImmutableString| -> std::result::Result<Shape, Box<EvalAltResult>> {
+            let p = resolve_import_path(&root_3mf, &path.to_string());
+            crate::import::import_3mf_shape(&p).map_err(rerr)
+        },
+    );
+    let root_parts = project.to_path_buf();
+    engine.register_fn(
+        "import_3mf_parts",
+        move |path: ImmutableString| -> std::result::Result<RhaiMap, Box<EvalAltResult>> {
+            let p = resolve_import_path(&root_parts, &path.to_string());
+            let parts = crate::import::load_3mf_parts(&p).map_err(rerr)?;
+            let mut m = RhaiMap::new();
+            for part in parts {
+                m.insert(part.name.as_str().into(), Dynamic::from(part.shape));
+            }
+            Ok(m)
+        },
+    );
+    engine.register_fn(
+        "scale",
+        |s: Shape, factor: Dynamic| -> std::result::Result<Shape, Box<EvalAltResult>> {
+            let f = dyn_f64(&factor)?;
+            if !f.is_finite() || f == 0.0 {
+                return Err(rerr("scale factor must be finite and nonzero."));
+            }
+            Ok(s.scaled(f, f, f))
+        },
+    );
+    engine.register_fn(
+        "scale",
+        |s: Shape, x: Dynamic, y: Dynamic, z: Dynamic| -> std::result::Result<Shape, Box<EvalAltResult>> {
+            let sx = dyn_f64(&x)?;
+            let sy = dyn_f64(&y)?;
+            let sz = dyn_f64(&z)?;
+            if !sx.is_finite() || !sy.is_finite() || !sz.is_finite() {
+                return Err(rerr("scale factors must be finite."));
+            }
+            if sx == 0.0 || sy == 0.0 || sz == 0.0 {
+                return Err(rerr("scale factors must be nonzero."));
+            }
+            Ok(s.scaled(sx, sy, sz))
+        },
+    );
+    engine.register_fn(
+        "rotate",
+        |s: Shape,
+         axis: ImmutableString,
+         degrees: Dynamic|
+         -> std::result::Result<Shape, Box<EvalAltResult>> {
+            let a = match axis.to_string().trim().to_ascii_lowercase().as_str() {
+                "x" => V3::new(1.0, 0.0, 0.0),
+                "y" => V3::new(0.0, 1.0, 0.0),
+                "z" => V3::new(0.0, 0.0, 1.0),
+                other => {
+                    return Err(rerr(format!(
+                        "rotate axis must be \"x\", \"y\" or \"z\", got {other:?}."
+                    )))
+                }
+            };
+            do_rotate(s, a, degrees)
+        },
+    );
+    engine.register_fn(
+        "rotate_x",
+        |s: Shape, degrees: Dynamic| -> std::result::Result<Shape, Box<EvalAltResult>> {
+            do_rotate(s, V3::new(1.0, 0.0, 0.0), degrees)
+        },
+    );
+    engine.register_fn(
+        "rotate_y",
+        |s: Shape, degrees: Dynamic| -> std::result::Result<Shape, Box<EvalAltResult>> {
+            do_rotate(s, V3::new(0.0, 1.0, 0.0), degrees)
+        },
+    );
+    engine.register_fn(
+        "rotate_z",
+        |s: Shape, degrees: Dynamic| -> std::result::Result<Shape, Box<EvalAltResult>> {
+            do_rotate(s, V3::new(0.0, 0.0, 1.0), degrees)
+        },
+    );
+    engine.register_fn("bounds", |s: Shape| -> RhaiMap {
+        let (mn, mx) = s.bounds();
+        let mut m = RhaiMap::new();
+        m.insert("min".into(), Dynamic::from(v3_array(mn)));
+        m.insert("max".into(), Dynamic::from(v3_array(mx)));
+        m.insert("size".into(), Dynamic::from(v3_array(mx - mn)));
+        m
+    });
 
     engine.register_fn(
         "box",
@@ -323,7 +452,7 @@ struct CompiledModel {
 
 fn load_model(project: &Path) -> Result<(String, CompiledModel, JsonMap<String, Value>, JsonMap<String, Value>)> {
     let source = read_model_source(project)?;
-    let engine = build_engine();
+    let engine = build_engine(project);
     let full_source = format!("{}\n{}", source, META_TAIL);
     let ast = engine
         .compile(full_source)

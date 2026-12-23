@@ -761,6 +761,19 @@ impl Shape {
         }
         Shape { polys }
     }
+    pub fn from_mesh(mesh: &Mesh) -> Shape {
+        let mut polys = Vec::with_capacity(mesh.faces.len());
+        for f in &mesh.faces {
+            if let Some(p) = Polygon::new(vec![
+                mesh.verts[f[0]],
+                mesh.verts[f[1]],
+                mesh.verts[f[2]],
+            ]) {
+                polys.push(p);
+            }
+        }
+        Shape::new(polys)
+    }
     pub fn empty() -> Shape {
         Shape { polys: Vec::new() }
     }
@@ -783,6 +796,79 @@ impl Shape {
             })
             .collect();
         Shape { polys }
+    }
+    pub fn combine(shapes: &[Shape]) -> Shape {
+        let mut polys: Vec<Polygon> = Vec::new();
+        for s in shapes {
+            polys.extend(s.polys.iter().cloned());
+        }
+        Shape::new(polys)
+    }
+    pub fn bounds(&self) -> (V3, V3) {
+        let mut mn = V3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut mx = V3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut any = false;
+        for p in &self.polys {
+            for v in &p.vertices {
+                any = true;
+                mn.x = mn.x.min(v.x);
+                mn.y = mn.y.min(v.y);
+                mn.z = mn.z.min(v.z);
+                mx.x = mx.x.max(v.x);
+                mx.y = mx.y.max(v.y);
+                mx.z = mx.z.max(v.z);
+            }
+        }
+        if !any {
+            return (V3::default(), V3::default());
+        }
+        (mn, mx)
+    }
+    pub fn scaled(&self, sx: f64, sy: f64, sz: f64) -> Shape {
+        if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 && (sz - 1.0).abs() < 1e-12 {
+            return self.clone();
+        }
+        let reverse = sx * sy * sz < 0.0;
+        let mut polys = Vec::with_capacity(self.polys.len());
+        for p in &self.polys {
+            let mut vertices: Vec<V3> = p
+                .vertices
+                .iter()
+                .map(|v| V3::new(v.x * sx, v.y * sy, v.z * sz))
+                .collect();
+            if reverse {
+                vertices.reverse();
+            }
+            if let Some(mut np) = Polygon::new(vertices) {
+                np.analytic = None;
+                polys.push(np);
+            }
+        }
+        Shape::new(polys)
+    }
+    pub fn rotated(&self, axis: V3, degrees: f64) -> Shape {
+        let u = axis.unit();
+        if u.length() < 0.5 || degrees == 0.0 {
+            return self.clone();
+        }
+        let th = degrees.to_radians();
+        let (s, c) = th.sin_cos();
+        let rot = |v: V3| v * c + u.cross(v) * s + u * (u.dot(v) * (1.0 - c));
+        let mut polys = Vec::with_capacity(self.polys.len());
+        for p in &self.polys {
+            let vertices: Vec<V3> = p.vertices.iter().map(|v| rot(*v)).collect();
+            if let Some(mut np) = Polygon::new(vertices) {
+                if let Some(Analytic::Cylinder { origin, axis, radius }) = &p.analytic {
+                    np.analytic = Some(Analytic::Cylinder {
+                        origin: rot(*origin),
+                        axis: rot(*axis).unit(),
+                        radius: *radius,
+                    });
+                }
+                polys.push(np);
+            }
+        }
+        Shape::new(polys)
     }
     pub fn union(&self, other: &Shape) -> Shape {
         Shape {

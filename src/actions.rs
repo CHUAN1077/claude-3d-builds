@@ -10,12 +10,12 @@ use crate::plan;
 use crate::project::{
     abs_path, build_project, current_version, init_project, load_meshes, load_state,
     print_estimate_for_state, project_info, restore_version, save_state, set_params, version_meta,
-    InitOptions, DEFAULT_ANGULAR_TOLERANCE, DEFAULT_TOLERANCE, OUT_DIR,
+    InitOptions, DEFAULT_ANGULAR_TOLERANCE, DEFAULT_TOLERANCE, MODEL_FILE, OUT_DIR,
 };
 use crate::render::{self, RenderOpts, RenderPart};
 use crate::stress;
-use crate::templates::get_template;
-use crate::util::{ctx, err, fmt_size, parse_force, rel_to, Result};
+use crate::templates::{get_template, TEMPLATE_NAMES};
+use crate::util::{ctx, err, fmt_size, parse_force, rel_to, safe_name, ProjectError, Result};
 use crate::viewer::ensure_viewer;
 use serde_json::{Map, Value};
 use std::fs;
@@ -62,6 +62,130 @@ pub fn action_init(
         .map(PathBuf::from)
         .unwrap_or_else(|| path_arg(directory));
     Ok(with_viewer(&proj_path, res))
+}
+
+pub fn action_import(project: &Path, source: &str, force: bool) -> Result<Value> {
+    let root = path_arg(project);
+    let source = source.trim();
+    if source.is_empty() {
+        return err("Missing file path to import. Give a .stl or .3mf file.");
+    }
+    let raw = crate::project::expand_tilde(Path::new(source));
+    let src = if raw.is_absolute() {
+        raw
+    } else {
+        let cwd_path = abs_path(&raw);
+        if cwd_path.is_file() {
+            cwd_path
+        } else {
+            let in_project = root.join(&raw);
+            if in_project.is_file() {
+                abs_path(&in_project)
+            } else {
+                cwd_path
+            }
+        }
+    };
+    if !src.is_file() {
+        return err(format!("File not found: {}", src.display()));
+    }
+    let ext = src
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "stl" && ext != "3mf" {
+        return err(format!(
+            "Unsupported file type {:?}. Use a .stl or .3mf file.",
+            ext
+        ));
+    }
+    let parts = crate::import::load_parts(&src).map_err(ProjectError)?;
+    for part in &parts {
+        let mesh = part.shape.mesh();
+        if mesh.faces.is_empty() || mesh.volume() <= 1e-6 {
+            return err(format!(
+                "Imported part {:?} has no solid volume. Check the mesh or file units.",
+                part.name
+            ));
+        }
+    }
+    let model_path = root.join(MODEL_FILE);
+    let existing = fs::read_to_string(&model_path).ok();
+    if let Some(old) = &existing {
+        if !force {
+            let starter = TEMPLATE_NAMES
+                .iter()
+                .any(|n| get_template(n).map(|t| t == *old).unwrap_or(false));
+            let state = load_state(&root)?;
+            let v = current_version(&state);
+            if !(v == 0 && starter) {
+                return err(
+                    "Project already has a model.rhai. Use --force to replace it, or edit model.rhai and call import_stl/import_3mf directly.",
+                );
+            }
+        }
+    }
+    let file_name = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("import")
+        .to_string();
+    let raw_stem = Path::new(&file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("import");
+    let stem = safe_name(raw_stem, "import");
+    let part_key = safe_name(raw_stem, "part");
+    let dest_name = format!("{stem}.{ext}");
+    let imports_dir = root.join("imports");
+    ctx(fs::create_dir_all(&imports_dir), "Cannot create imports folder")?;
+    let dest = imports_dir.join(&dest_name);
+    let same = fs::canonicalize(&src).ok() == fs::canonicalize(&dest).ok();
+    if !same {
+        ctx(fs::copy(&src, &dest), "Cannot copy import file")?;
+    }
+    let rel_file = format!("imports/{dest_name}");
+    let model_source = crate::import::import_model_source(&ext, &rel_file, &part_key);
+    ctx(fs::write(&model_path, &model_source), "Cannot write model.rhai")?;
+    let build = match build_project(
+        &root,
+        &format!("Import {file_name}"),
+        None,
+        DEFAULT_TOLERANCE,
+        DEFAULT_ANGULAR_TOLERANCE,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            match &existing {
+                Some(old) => {
+                    let _ = fs::write(&model_path, old);
+                }
+                None => {
+                    let _ = fs::remove_file(&model_path);
+                }
+            }
+            return Err(e);
+        }
+    };
+    let mut res = Map::new();
+    res.insert(
+        "source".into(),
+        Value::String(src.to_string_lossy().into_owned()),
+    );
+    res.insert("file".into(), Value::String(rel_file));
+    res.insert("model".into(), Value::String(MODEL_FILE.to_string()));
+    res.insert(
+        "parts".into(),
+        Value::Array(
+            parts
+                .iter()
+                .map(|p| Value::String(p.name.clone()))
+                .collect(),
+        ),
+    );
+    res.insert("build".into(), build);
+    Ok(with_viewer(&root, Value::Object(res)))
 }
 
 pub fn action_build(

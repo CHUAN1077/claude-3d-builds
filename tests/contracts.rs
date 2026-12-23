@@ -4,7 +4,7 @@ use claude3d::actions::*;
 use claude3d::export::{layout_on_bed, write_3mf};
 use claude3d::materials::resolve_material;
 use claude3d::measure::measure_project;
-use claude3d::mesh::box_shape;
+use claude3d::mesh::{box_shape, write_stl};
 use claude3d::physics::{clearance_check, insert_check, tip_check};
 use claude3d::project::*;
 use claude3d::stress::analyze_stress;
@@ -14,6 +14,7 @@ use claude3d::render::Section;
 use claude3d::viewer::{render_live_scene, LiveOpts};
 use serde_json::{json, Map, Value};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use tempfile::tempdir;
@@ -800,3 +801,273 @@ fn live_scene_section_explode_compare() {
     assert!(plain.data.iter().any(|c| *c != plain.data[0]));
 }
 
+
+
+fn approx(v: &Value, want: f64, tol: f64, what: &str) {
+    let got = v.as_f64().unwrap_or(f64::NAN);
+    assert!(
+        (got - want).abs() <= tol,
+        "{what}: got {got}, want {want} (+/- {tol})"
+    );
+}
+
+fn make_3mf_fixture(path: &Path) {
+    let base = LoadedPart {
+        info: json!({"name": "base", "color": "#e05a47"}),
+        mesh: box_shape(30.0, 20.0, 10.0).mesh(),
+        mesh_path: PathBuf::new(),
+        version: 0,
+    };
+    let tower = LoadedPart {
+        info: json!({"name": "tower", "color": "#4f8ef7"}),
+        mesh: box_shape(10.0, 10.0, 30.0).mesh(),
+        mesh_path: PathBuf::new(),
+        version: 0,
+    };
+    write_3mf(
+        &[base, tower],
+        path,
+        Some([256.0, 256.0, 256.0]),
+        "Two part fixture",
+        false,
+        None,
+    )
+    .unwrap();
+}
+
+#[test]
+fn import_stl_and_edit_with_rhai() {
+    no_viewer();
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("stl-import");
+    init(&root, "STL Import", "minimal");
+
+    let src = tmp.path().join("bracket.stl");
+    write_stl(&src, &box_shape(30.0, 20.0, 10.0).mesh()).unwrap();
+
+    let imp = action_import(&root, src.to_str().unwrap(), false).unwrap();
+    assert_eq!(imp["file"], "imports/bracket.stl");
+    assert_eq!(imp["model"], "model.rhai");
+    assert_eq!(imp["parts"], json!(["bracket"]));
+    assert_eq!(imp["build"]["version"], 1);
+    assert!(root.join("imports/bracket.stl").is_file());
+    let model = fs::read_to_string(root.join("model.rhai")).unwrap();
+    assert!(model.contains("import_stl(\"imports/bracket.stl\")"), "{model}");
+
+    let b = &imp["build"];
+    let p = part(b, "bracket");
+    approx(&p["bbox_mm"][0], 30.0, 0.01, "initial x");
+    approx(&p["bbox_mm"][1], 20.0, 0.01, "initial y");
+    approx(&p["bbox_mm"][2], 10.0, 0.01, "initial z");
+    approx(&p["volume_mm3"], 6000.0, 1.0, "initial volume");
+
+    // The generated params edit the imported shape without touching model.rhai.
+    let mut changes = Map::new();
+    changes.insert("scale_x".into(), json!(2.0));
+    let res = action_set(&root, &changes, Some("stretch x")).unwrap();
+    let p = part(&res, "bracket");
+    approx(&p["bbox_mm"][0], 60.0, 0.02, "scaled x");
+    approx(&p["bbox_mm"][1], 20.0, 0.02, "scaled y");
+    approx(&p["volume_mm3"], 12000.0, 2.0, "scaled volume");
+
+    // Rhai edits: bounds, translate, per-axis scale, rotate, screw_hole, boolean.
+    write_model(
+        &root,
+        r##"
+fn build(p) {
+    let s = import_stl("imports/bracket.stl");
+    let b = bounds(s);
+    let moved = translate(s, -b.min[0], -b.min[1], -b.min[2]);
+    moved = scale(moved, 2.0, 1.0, 1.0);
+    let drilled = screw_hole(moved, 10.0, 10.0, 4.0, 0.0);
+    let turned = rotate(s, "z", 90.0);
+    let bent = rotate_x(s, 90.0);
+    let extra = translate(box(5, 5, 5), 0.0, 0.0, 0.0);
+    let joined = union(translate(box(10, 10, 10), 0.0, 0.0, 0.0), extra);
+    return #{ drilled: drilled, turned: turned, bent: bent, joined: joined };
+}
+"##,
+    );
+    let res = build(&root, "edit stl");
+    assert_eq!(res["version"], 3);
+    let p = part(&res, "drilled");
+    approx(&p["bbox_mm"][0], 60.0, 0.02, "drilled x");
+    approx(&p["bbox_mm"][1], 20.0, 0.02, "drilled y");
+    approx(&p["bbox_mm"][2], 10.0, 0.02, "drilled z");
+    let v = p["volume_mm3"].as_f64().unwrap();
+    assert!(v > 11000.0 && v < 11990.0, "hole removed material: {v}");
+    let p = part(&res, "turned");
+    approx(&p["bbox_mm"][0], 20.0, 0.02, "turned x");
+    approx(&p["bbox_mm"][1], 30.0, 0.02, "turned y");
+    approx(&p["bbox_mm"][2], 10.0, 0.02, "turned z");
+    let p = part(&res, "bent");
+    approx(&p["bbox_mm"][0], 30.0, 0.02, "bent x");
+    approx(&p["bbox_mm"][1], 10.0, 0.02, "bent y");
+    approx(&p["bbox_mm"][2], 20.0, 0.02, "bent z");
+    let p = part(&res, "joined");
+    approx(&p["bbox_mm"][0], 10.0, 0.02, "joined x");
+    approx(&p["volume_mm3"], 1000.0, 1.0, "union volume");
+
+    // A second import refuses to overwrite an edited model unless forced.
+    let err = action_import(&root, src.to_str().unwrap(), false).unwrap_err();
+    assert!(err.0.contains("--force"), "{}", err.0);
+    let forced = action_import(&root, src.to_str().unwrap(), true).unwrap();
+    assert_eq!(forced["build"]["version"], 4);
+    let model = fs::read_to_string(root.join("model.rhai")).unwrap();
+    assert!(model.contains("import_stl(\"imports/bracket.stl\")"), "{model}");
+}
+
+#[test]
+fn import_3mf_parts_combined_and_edit() {
+    no_viewer();
+    let tmp = tempdir().unwrap();
+    let src = tmp.path().join("two.3mf");
+    make_3mf_fixture(&src);
+
+    // Import the file through the action: each 3MF object becomes a named part.
+    let root = tmp.path().join("3mf-action");
+    init(&root, "3MF Action", "minimal");
+    let imp = action_import(&root, src.to_str().unwrap(), false).unwrap();
+    assert_eq!(imp["file"], "imports/two.3mf");
+    assert_eq!(imp["parts"], json!(["base", "tower"]));
+    assert_eq!(imp["build"]["version"], 1);
+    let b = &imp["build"];
+    let base = part(b, "base");
+    approx(&base["bbox_mm"][0], 30.0, 0.01, "base x");
+    approx(&base["bbox_mm"][1], 20.0, 0.01, "base y");
+    approx(&base["bbox_mm"][2], 10.0, 0.01, "base z");
+    approx(&base["bbox_min"][0], 0.0, 0.01, "base min x");
+    approx(&base["bbox_min"][1], 0.0, 0.01, "base min y");
+    let tower = part(b, "tower");
+    approx(&tower["bbox_mm"][2], 30.0, 0.01, "tower z");
+    approx(&tower["volume_mm3"], 3000.0, 1.0, "tower volume");
+
+    // Generated params scale every 3MF part.
+    let mut changes = Map::new();
+    changes.insert("scale_y".into(), json!(2.0));
+    changes.insert("offset_z".into(), json!(5.0));
+    let res = action_set(&root, &changes, Some("stretch y")).unwrap();
+    let base = part(&res, "base");
+    approx(&base["bbox_mm"][0], 30.0, 0.02, "edited base x");
+    approx(&base["bbox_mm"][1], 40.0, 0.02, "edited base y");
+    approx(&base["bbox_min"][2], 5.0, 0.02, "edited base z offset");
+    let tower = part(&res, "tower");
+    approx(&tower["bbox_mm"][1], 20.0, 0.02, "edited tower y");
+
+    // Direct Rhai access: import_3mf_parts map and combined import_3mf.
+    let root2 = tmp.path().join("3mf-rhai");
+    init(&root2, "3MF Rhai", "empty");
+    fs::create_dir_all(root2.join("imports")).unwrap();
+    fs::copy(&src, root2.join("imports/two.3mf")).unwrap();
+    write_model(
+        &root2,
+        r##"
+let params = #{ base_scale: 1.5 };
+fn build(p) {
+    let parts = import_3mf_parts("imports/two.3mf");
+    let out = #{};
+    for name in parts.keys() {
+        let s = parts[name];
+        if name == "base" {
+            s = scale(s, p.base_scale, 1.0, 1.0);
+        }
+        out[name] = s;
+    }
+    out["all"] = import_3mf("imports/two.3mf");
+    out["cut"] = cut(import_3mf("imports/two.3mf"), translate(box(20, 20, 40), -5.0, 0.0, 0.0));
+    return out;
+}
+"##,
+    );
+    let res = build(&root2, "edit 3mf");
+    assert_eq!(res["parts"].as_array().unwrap().len(), 4);
+    let base = part(&res, "base");
+    approx(&base["bbox_mm"][0], 45.0, 0.05, "rhai base x");
+    approx(&base["volume_mm3"], 9000.0, 5.0, "rhai base volume");
+    let all = part(&res, "all");
+    approx(&all["bbox_mm"][0], 30.0, 0.02, "combined x");
+    approx(&all["bbox_mm"][1], 20.0, 0.02, "combined y");
+    approx(&all["bbox_mm"][2], 30.0, 0.02, "combined z");
+    approx(&all["volume_mm3"], 9000.0, 2.0, "combined volume");
+    let cutp = part(&res, "cut");
+    let v = cutp["volume_mm3"].as_f64().unwrap();
+    assert!(v > 1000.0 && v < 8999.0, "cut changed combined volume: {v}");
+}
+
+#[test]
+fn import_3mf_external_production_part() {
+    no_viewer();
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("production.3mf");
+    let ext = r##"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <object id="2" type="model" name="remote cube">
+      <mesh>
+        <vertices>
+          <vertex x="-5" y="-5" z="-5"/>
+          <vertex x="5" y="-5" z="-5"/>
+          <vertex x="5" y="5" z="-5"/>
+          <vertex x="-5" y="5" z="-5"/>
+          <vertex x="-5" y="-5" z="5"/>
+          <vertex x="5" y="-5" z="5"/>
+          <vertex x="5" y="5" z="5"/>
+          <vertex x="-5" y="5" z="5"/>
+        </vertices>
+        <triangles>
+          <triangle v1="0" v2="2" v3="1"/>
+          <triangle v1="0" v2="3" v3="2"/>
+          <triangle v1="4" v2="5" v3="6"/>
+          <triangle v1="4" v2="6" v3="7"/>
+          <triangle v1="0" v2="1" v3="5"/>
+          <triangle v1="0" v2="5" v3="4"/>
+          <triangle v1="2" v2="3" v3="7"/>
+          <triangle v1="2" v2="7" v3="6"/>
+          <triangle v1="0" v2="4" v3="7"/>
+          <triangle v1="0" v2="7" v3="3"/>
+          <triangle v1="1" v2="2" v3="6"/>
+          <triangle v1="1" v2="6" v3="5"/>
+        </triangles>
+      </mesh>
+    </object>
+  </resources>
+</model>
+"##;
+    let main = r##"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06">
+  <resources>
+    <object id="1" type="model" name="thing">
+      <components>
+        <component objectid="2" p:path="/3D/Objects/part.model" transform="0 1 0 -1 0 0 0 0 1 0 0 0"/>
+      </components>
+    </object>
+  </resources>
+  <build>
+    <item objectid="1" transform="1 0 0 0 1 0 0 0 1 5 10 0"/>
+  </build>
+</model>
+"##;
+    let file = fs::File::create(&path).unwrap();
+    let mut zw = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    zw.start_file("3D/3dmodel.model", opts).unwrap();
+    zw.write_all(main.as_bytes()).unwrap();
+    zw.start_file("3D/Objects/part.model", opts).unwrap();
+    zw.write_all(ext.as_bytes()).unwrap();
+    zw.finish().unwrap();
+
+    let root = tmp.path().join("prod");
+    init(&root, "Production 3MF", "empty");
+    let imp = action_import(&root, path.to_str().unwrap(), false).unwrap();
+    assert_eq!(imp["parts"], json!(["thing"]));
+    assert_eq!(imp["build"]["version"], 1);
+    let p = part(&imp["build"], "thing");
+    approx(&p["volume_mm3"], 1000.0, 0.5, "remote cube volume");
+    approx(&p["bbox_min"][0], 0.0, 0.01, "build translation x");
+    approx(&p["bbox_min"][1], 5.0, 0.01, "build translation y");
+    approx(&p["bbox_min"][2], -5.0, 0.01, "build translation z");
+    approx(&p["bbox_max"][0], 10.0, 0.01, "build max x");
+    approx(&p["bbox_max"][1], 15.0, 0.01, "build max y");
+    approx(&p["bbox_max"][2], 5.0, 0.01, "build max z");
+}

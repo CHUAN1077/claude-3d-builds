@@ -106,6 +106,14 @@ struct InitArgs {
 }
 
 #[derive(Args)]
+struct ImportArgs {
+    #[arg(help = "STL or 3MF file to import.")]
+    file: String,
+    #[arg(long = "force", help = "Replace an existing model.rhai.")]
+    force: bool,
+}
+
+#[derive(Args)]
 struct BuildArgs {
     #[arg(short = 'm', long = "message", default_value = "")]
     message: String,
@@ -272,6 +280,8 @@ struct ViewerArgs {
 enum Cmd {
     #[command(about = "Start a new project in this folder.")]
     Init(InitArgs),
+    #[command(about = "Import an STL or 3MF file as an editable model and build it.")]
+    Import(ImportArgs),
     #[command(about = "Build a new version from model.rhai.")]
     Build(BuildArgs),
     #[command(about = "Change PARAMS values and rebuild.")]
@@ -555,6 +565,21 @@ fn dispatch(cli: &Cli) -> Result<i32> {
             println!("  claude3d build");
             println!("  claude3d render");
             println!("  claude3d measure");
+            Ok(0)
+        }
+        Cmd::Import(a) => {
+            let root = root(&cli.project)?;
+            let res = actions::action_import(&root, &a.file, a.force)?;
+            if json {
+                print_json(&res);
+            } else {
+                let file = res.get("file").and_then(|v| v.as_str()).unwrap_or("");
+                println!("Imported {file}");
+                if let Some(build) = res.get("build") {
+                    print_build(build);
+                }
+                println!("Edit model.rhai or change sizes with: claude3d set scale_x=1.2");
+            }
             Ok(0)
         }
         Cmd::Build(a) => {
