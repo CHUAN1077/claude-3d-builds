@@ -19,15 +19,15 @@ runtime and no CAD library install.
 
 | Stage | What the agent can do |
 |---|---|
-| **Design it** | Start a project with a process, material and printer profile. Write `model.rhai` with an embedded [Rhai](https://rhai.rs) script: `params`, `colors`, and `fn build(p)` returning solids. Change sizes by name; every build is a new version. |
-| **Try it** | Render sheets (iso, front, right, top, section cuts, exploded views, version compare, wireframe). Measure size, volume, mass, validity, watertightness, wall thickness. Tipping / sliding, clearance / overlap, and slide-in jam checks. Beam-theory stress with heat map, deflection, safety factor and failure load. |
-| **Build it** | STL (per part + combined), 3MF (colors, bed layout, print metadata), STEP (faceted mesh B-rep with names and colors), 1:1 SVG/DXF outlines and A4 PDF templates for flat parts, rough print estimate, `BUILD.md` with shopping list, steps and check results. |
-| **Live viewer** | A viewer window opens automatically while you work and re-renders after every build, parameter change, restore or render. Drag to rotate, scroll to zoom, switch standard views, toggle grid and wireframe. |
+| **Design it** | Start a project with a process, material and printer profile. Write `model.rhai` with an embedded [Rhai](https://rhai.rs) script: `params`, `colors`, and `fn build(p)` returning solids. Fastener helpers: `screw_hole`, `screw_boss`, `heat_set_insert`, `snap_hook` and `screw_clearance_diameter`. Change sizes by name; every build is a new version. |
+| **Try it** | Render sheets (iso, front, right, top, section cuts, exploded views, version compare, wireframe). Measure size, volume, mass, validity, watertightness, wall thickness. Print check with printer profiles (bed fit, thin walls, overhangs). Tipping / sliding, clearance / overlap, and slide-in jam checks. Beam-theory stress with heat map, deflection, safety factor and failure load. |
+| **Build it** | STL (per part + combined), 3MF (colors, bed layout, print metadata), STEP (analytic planar faces and cylinders with editable sketches, faceted fallback, names and colors), 1:1 SVG/DXF outlines and A4 PDF templates for flat parts, rough print estimate, `BUILD.md` with shopping list, steps and check results. |
+| **Live viewer** | A viewer window opens automatically while you work and re-renders after every build, parameter change, restore or render. Drag to rotate, scroll to zoom, switch views, grid, wireframe, section cut, explode, compare the previous version, and click a part to read its name and size. |
 
 It ships in four forms at once:
 
 1. **A skill** (`SKILL.md`, Agent Skills format) that teaches an agent the workflow. Works in Claude Code, Codex, Cursor, Gemini CLI, OpenCode, and any agent that reads skill files.
-2. **An MCP server** (`claude3d mcp`) with 14 tools over stdio JSON-RPC.
+2. **An MCP server** (`claude3d mcp`) with 15 tools over stdio JSON-RPC.
 3. **A CLI** (`claude3d init|build|set|render|measure|try|stress|export|plan|...`).
 4. **A Rust library** (crate `claude3d`: `actions`, `project`, `render`, `physics`, `stress`, `export`, `viewer`, ...).
 
@@ -62,6 +62,8 @@ Or try the scripted walkthrough: `scripts/demo.sh`.
 On a desktop machine, the tool opens a viewer window automatically the first time you use it on a project. It shows the current 3D model and re-renders by itself when a build creates a new version: `claude3d build`, `claude3d set`, `claude3d restore`, or an edit passed through an agent's MCP tool call.
 
 - Drag in the window to rotate; scroll to zoom. Use the buttons for standard views; toggle Grid and Wireframe; Reset returns to the iso view.
+- Keys: `X` section cut, `Z` section axis, `[` / `]` section offset, `E` explode, `C` compare with the previous version (red = old, green = new), `1`–`4` standard views. Click a part to select it and read its name and size.
+- Viewer state (view, angles, section, explode, compare) is saved in `out/viewer.json`.
 - Close the window at any time. The next tool call opens it again.
 - `claude3d viewer` opens it by hand (`--view front`, `--wireframe`, `--grid`).
 - Headless machines skip it automatically. Set `CLAUDE3D_NO_VIEWER=1` to turn it off everywhere.
@@ -139,7 +141,8 @@ otherwise pass `project` (or set the working directory there).
 | `try clearance` | Gap or overlap between two parts: `--a base --b lid`. |
 | `try insert` | Slide one part along a path: `--part lid --into body --dir +z --distance 30`. |
 | `stress` | Beam-theory estimate: `--part body --load 20N --dir -x [--axis z] [--fix min\|max] [--sustained] [--material PETG]`. |
-| `export` | `--format stl,3mf,step,svg,dxf,pdf` (or `all`), `--out DIR`. |
+| `check` | Print check with a printer profile: `--printer bambu-a1-mini`, `--overhang 45`, `--part NAME`. Reports bed fit, thin walls and overhangs. |
+| `export` | `--format stl,3mf,step,svg,dxf,pdf` (or `all`), `--out DIR`. STEP uses analytic faces when the B-rep sidecar is available. |
 | `plan` | Write `BUILD.md` (parts, print plan, shopping list, steps, checks, limits). |
 | `viewer` | Open the live model window. It refreshes on every build. `--view iso\|front\|right\|top`, `--wireframe`, `--grid`. |
 | `meta` | Set `steps`, `shopping_list`, `notes`, `print`, `description`, `material`, `process`, `printer`, `colors`, `material_properties`. |
@@ -171,6 +174,10 @@ fn build(p) {
 - Shapes come from `box`, `cylinder`, `sphere`, `cone`, `rounded_rect_extrude`,
   `extrude_polygon`, `extrude_xz`, `translate`, and `+` (union), `-` (cut),
   `*` (intersect).
+- Fastener helpers: `screw_hole(part, x, y, diameter, depth)` (depth 0 = through),
+  `screw_boss(outer_d, bore_d, height)` and `screw_boss(part, x, y, outer_d, bore_d, height)`,
+  `heat_set_insert(part, x, y, diameter, depth)`, `snap_hook(length, width, thickness, tooth_height)`
+  (alias `snap_fit`), and `screw_clearance_diameter(nominal)`.
 - Parts are checked for positive volume and a watertight mesh.
 - `params` keys are the public API of the model: agents change them with `set`, and
   every snapshot saves `params.json`.
@@ -184,6 +191,7 @@ fn build(p) {
 | `try tip` | Rigid-body statics: support convex hull of bottom contact points, centre of mass from mesh volume, `F_tip = W·r/h`, `F_slide = μW`, tipping angle. | "Does my lamp tip when pushed at screen height?" | Dynamic impacts, soft feet, sloped floors. |
 | `try clearance` | Overlap volume plus sampled minimum surface distance. | Gaps, overlaps, fit checks between printed parts. | Print tolerance is not included; add 0.2–0.4 mm per side. |
 | `try insert` | Moves the part in steps along a straight path and reports the first colliding step. | "Does the lid slide on without hitting a rib?" | Rotation, flexible snap fits, assembly sequence. |
+| `check` | Print check against a printer profile: bed fit, minimum wall thickness and overhang angle. | "Will it fit the bed and print without supports?" | Slicer simulation, bridges, warping, strength. |
 | `stress` | Cantilever beam theory on cross-sections cut along the beam axis: area, centroid, second moment `I`, extreme fibre `c`; `σ = M·c/I`, `δ = ∫M(L−s)/(EI) ds`; safety factor against material strength (with creep factor for sustained loads). | First-order "is this arm in the right ballpark?" check with a heat map. | Stress concentrations, shear, buckling, layer adhesion, fatigue, joints, nonlinear or multi-part loads. **Not FEA, not verified.** |
 
 Material values (`claude3d catalog`) are typical handbook / datasheet figures for
@@ -199,7 +207,7 @@ generic grades, not specific filament or resin brands. Override them per project
 |---|---|---|
 | STL | `out/stl/<part>.stl` and `<name>_all.stl` | Shape only; no units, no colors. |
 | 3MF | `out/3mf/<name>.3mf` | Multi-object 3MF core spec with per-part colors, shelf-packed bed layout, and print metadata in `Metadata/claude3d.json`. Print settings are hints, not slicer projects. |
-| STEP | `out/step/<part>.step` and `<name>.step` | Faceted mesh B-rep with names and colors. No analytic surfaces and no feature history. |
+| STEP | `out/step/<part>.step` and `<name>.step` | Analytic planar faces and cylinders when the B-rep sidecar rebuilds cleanly (editable sketches in CAD tools); faceted mesh fallback otherwise. Names and colors included. No feature history. |
 | SVG / DXF | `out/templates/<name>_outlines.svg/.dxf` | 1:1 outlines of flat XY parts with holes. |
 | PDF | `out/templates/<name>_templates.pdf` | A4 pages with 50 mm check bar, for paper or cardboard templates. |
 | JSON | `out/print.json` | Material, printer, print settings, rough estimate, file notes. |
@@ -231,6 +239,8 @@ src/
   render.rs    software rasterizer (pure Rust, PNG output)
   physics.rs   tip / clearance / insert
   stress.rs    beam-theory stress + deflection
+  brep.rs      analytic B-rep sidecar and STEP writer
+  printcheck.rs printer-profile print check
   export.rs    STL, 3MF, STEP, SVG/DXF/PDF templates, print.json
   plan.rs      BUILD.md
   viewer.rs    live minifb model window + auto-launch

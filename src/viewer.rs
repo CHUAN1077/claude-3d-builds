@@ -6,12 +6,15 @@ use crate::project::{
     MODEL_FILE, OUT_DIR,
 };
 use crate::render::{
-    render_view, render_view_dir, view_names, Camera, Image, RenderOpts, RenderPart, BACKGROUND,
-    INK, MUTED,
+    render_view, render_view_dir, view_names, Camera, Image, RenderOpts, RenderPart, Section,
+    BACKGROUND, INK, MUTED,
 };
 use crate::util::{ctx, err, fmt, fmt_size, now_iso, read_json, ProjectError, Result};
 use serde_json::{Map, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
+use std::rc::Rc;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -354,17 +357,116 @@ fn placeholder_image(width: usize, height: usize, title: &str, message: &str) ->
 }
 
 // --------------------------------------------------------------------------- frame rendering
-#[allow(clippy::too_many_arguments)]
-pub fn render_live_frame(
+
+struct CachedScene {
+    parts: Vec<RenderPart>,
+    totals: Value,
+}
+
+thread_local! {
+    static SCENE_CACHE: RefCell<HashMap<(PathBuf, i64, i64), Rc<CachedScene>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn get_scene(root: &Path, v: i64) -> Result<Rc<CachedScene>> {
+    let stamp = stat_mtime_ns(&version_dir(root, v).join("meta.json"));
+    let key = (root.to_path_buf(), v, stamp);
+    if let Some(hit) = SCENE_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return Ok(hit);
+    }
+    let loaded = load_meshes(root, Some(v))?;
+    let meta = version_meta(root, v)?;
+    let totals = meta.get("totals").cloned().unwrap_or(Value::Object(Map::new()));
+    let parts: Vec<RenderPart> = loaded.iter().map(RenderPart::from_loaded).collect();
+    let scene = Rc::new(CachedScene { parts, totals });
+    SCENE_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        if cache.len() > 6 {
+            cache.clear();
+        }
+        cache.insert(key, scene.clone());
+    });
+    Ok(scene)
+}
+
+#[derive(Clone)]
+pub struct LiveOpts {
+    pub wireframe: bool,
+    pub grid: bool,
+    pub zoom: f64,
+    pub supersample: usize,
+    pub direction: Option<[f64; 3]>,
+    pub section: Option<Section>,
+    pub explode: f64,
+    pub compare: Option<i64>,
+}
+
+impl Default for LiveOpts {
+    fn default() -> Self {
+        LiveOpts {
+            wireframe: false,
+            grid: false,
+            zoom: 1.0,
+            supersample: 2,
+            direction: None,
+            section: None,
+            explode: 0.0,
+            compare: None,
+        }
+    }
+}
+
+fn zoom_bounds(parts: &[RenderPart], zoom: f64) -> Option<(crate::mesh::V3, crate::mesh::V3)> {
+    let z = zoom.clamp(0.2, 8.0);
+    if (z - 1.0).abs() <= 1e-3 || parts.is_empty() {
+        return None;
+    }
+    let mut mn = [f64::INFINITY; 3];
+    let mut mx = [f64::NEG_INFINITY; 3];
+    for p in parts {
+        let (a, b) = p.mesh.bounds();
+        for (i, val) in [a.x, a.y, a.z].iter().enumerate() {
+            mn[i] = mn[i].min(*val);
+        }
+        for (i, val) in [b.x, b.y, b.z].iter().enumerate() {
+            mx[i] = mx[i].max(*val);
+        }
+    }
+    let center = [
+        (mn[0] + mx[0]) / 2.0,
+        (mn[1] + mx[1]) / 2.0,
+        (mn[2] + mx[2]) / 2.0,
+    ];
+    let half = [
+        (mx[0] - mn[0]) / 2.0 / z,
+        (mx[1] - mn[1]) / 2.0 / z,
+        (mx[2] - mn[2]) / 2.0 / z,
+    ];
+    Some((
+        crate::mesh::V3::new(center[0] - half[0], center[1] - half[1], center[2] - half[2]),
+        crate::mesh::V3::new(center[0] + half[0], center[1] + half[1], center[2] + half[2]),
+    ))
+}
+
+fn tint_parts(parts: &[RenderPart], color: &str) -> Vec<RenderPart> {
+    parts
+        .iter()
+        .map(|p| RenderPart {
+            name: p.name.clone(),
+            color: color.to_string(),
+            mesh: p.mesh.clone(),
+            face_colors: None,
+            explode_dir: p.explode_dir,
+        })
+        .collect()
+}
+
+pub fn render_live_scene(
     project: &Path,
     width: usize,
     height: usize,
     view: &str,
-    wireframe: bool,
-    grid: bool,
-    zoom: f64,
-    supersample: usize,
-    direction: Option<[f64; 3]>,
+    live: &LiveOpts,
 ) -> Result<(Image, Value)> {
     let root = crate::project::abs_path(project);
     let w = width.max(64);
@@ -391,59 +493,49 @@ pub fn render_live_frame(
         info.insert("model_changed".into(), Value::Bool(false));
         return Ok((img, Value::Object(info)));
     }
-    let parts_loaded = load_meshes(&root, Some(v))?;
-    let meta = version_meta(&root, v)?;
-    let totals = meta.get("totals").cloned().unwrap_or(Value::Object(Map::new()));
-
-    let z = zoom.clamp(0.2, 8.0);
-    let bounds = if (z - 1.0).abs() > 1e-3 {
-        let mut mn = [f64::INFINITY; 3];
-        let mut mx = [f64::NEG_INFINITY; 3];
-        for p in &parts_loaded {
-            let (a, b) = p.mesh.bounds();
-            for (i, val) in [a.x, a.y, a.z].iter().enumerate() {
-                mn[i] = mn[i].min(*val);
-            }
-            for (i, val) in [b.x, b.y, b.z].iter().enumerate() {
-                mx[i] = mx[i].max(*val);
+    let scene = get_scene(&root, v)?;
+    let mut old_scene: Option<Rc<CachedScene>> = None;
+    let mut old_v = None;
+    if let Some(cmp) = live.compare {
+        if cmp >= 1 && cmp != v {
+            if let Ok(sc) = get_scene(&root, cmp) {
+                if !sc.parts.is_empty() {
+                    old_scene = Some(sc);
+                    old_v = Some(cmp);
+                }
             }
         }
-        let center = [
-            (mn[0] + mx[0]) / 2.0,
-            (mn[1] + mx[1]) / 2.0,
-            (mn[2] + mx[2]) / 2.0,
-        ];
-        let half = [
-            (mx[0] - mn[0]) / 2.0 / z,
-            (mx[1] - mn[1]) / 2.0 / z,
-            (mx[2] - mn[2]) / 2.0 / z,
-        ];
-        Some((
-            crate::mesh::V3::new(center[0] - half[0], center[1] - half[1], center[2] - half[2]),
-            crate::mesh::V3::new(center[0] + half[0], center[1] + half[1], center[2] + half[2]),
-        ))
-    } else {
-        None
+    }
+    let combined: Option<Vec<RenderPart>> = old_scene.as_ref().map(|old| {
+        let mut all = tint_parts(&old.parts, "#e5484d");
+        all.extend(tint_parts(&scene.parts, "#2f9e44"));
+        all
+    });
+    let used: &[RenderPart] = match &combined {
+        Some(all) => all.as_slice(),
+        None => scene.parts.as_slice(),
     };
-    let parts: Vec<RenderPart> = parts_loaded.iter().map(RenderPart::from_loaded).collect();
+    let bounds = zoom_bounds(used, live.zoom);
     let mut opts = RenderOpts::default();
-    opts.grid = grid;
-    opts.wireframe = wireframe;
-    opts.supersample = supersample.max(1);
+    opts.grid = live.grid;
+    opts.wireframe = live.wireframe;
+    opts.supersample = live.supersample.max(1);
     opts.bounds = bounds;
-    let img = match direction {
-        Some(d) => render_view_dir(&parts, d, w, h, &opts)?,
-        None => render_view(&parts, view, w, h, &opts)?,
+    opts.section = live.section.clone();
+    opts.explode = live.explode;
+    let img = match live.direction {
+        Some(d) => render_view_dir(used, d, w, h, &opts)?,
+        None => render_view(used, view, w, h, &opts)?,
     };
     info.insert("version".into(), Value::from(v));
-    info.insert("parts".into(), Value::from(parts.len() as i64));
+    info.insert("parts".into(), Value::from(scene.parts.len() as i64));
     info.insert(
         "bbox_mm".into(),
-        totals.get("bbox_mm").cloned().unwrap_or(Value::Null),
+        scene.totals.get("bbox_mm").cloned().unwrap_or(Value::Null),
     );
     info.insert(
         "mass_g".into(),
-        totals.get("mass_g").cloned().unwrap_or(Value::Null),
+        scene.totals.get("mass_g").cloned().unwrap_or(Value::Null),
     );
     info.insert(
         "material".into(),
@@ -457,7 +549,87 @@ pub fn render_live_frame(
         "model_changed".into(),
         Value::Bool(model_changed(&root, v)),
     );
+    info.insert(
+        "section".into(),
+        Value::Bool(live.section.is_some()),
+    );
+    if let Some(s) = &live.section {
+        info.insert(
+            "section_axis".into(),
+            Value::String(["x", "y", "z"][s.axis.min(2)].to_string()),
+        );
+        info.insert("section_offset".into(), Value::from((s.offset * 100.0).round() / 100.0));
+    }
+    info.insert("explode".into(), Value::from(live.explode));
+    info.insert(
+        "compare".into(),
+        match old_v {
+            Some(x) => Value::from(x),
+            None => Value::Null,
+        },
+    );
     Ok((img, Value::Object(info)))
+}
+
+fn pick_at(
+    root: &Path,
+    w: usize,
+    h: usize,
+    view: &str,
+    live: &LiveOpts,
+    px: f64,
+    py: f64,
+) -> Option<String> {
+    let state = load_state(root).ok()?;
+    let v = current_version(&state);
+    if v < 1 {
+        return None;
+    }
+    let scene = get_scene(root, v).ok()?;
+    let old_scene = live.compare.and_then(|cmp| {
+        if cmp >= 1 && cmp != v {
+            get_scene(root, cmp).ok()
+        } else {
+            None
+        }
+    });
+    let combined: Option<Vec<RenderPart>> = old_scene.as_ref().map(|old| {
+        let mut all = tint_parts(&old.parts, "#e5484d");
+        all.extend(tint_parts(&scene.parts, "#2f9e44"));
+        all
+    });
+    let used: &[RenderPart] = match &combined {
+        Some(all) => all.as_slice(),
+        None => scene.parts.as_slice(),
+    };
+    let mut opts = RenderOpts::default();
+    opts.bounds = zoom_bounds(used, live.zoom);
+    opts.section = live.section.clone();
+    opts.explode = live.explode;
+    crate::render::part_at(used, view, live.direction, w, h, &opts, px, py)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_live_frame(
+    project: &Path,
+    width: usize,
+    height: usize,
+    view: &str,
+    wireframe: bool,
+    grid: bool,
+    zoom: f64,
+    supersample: usize,
+    direction: Option<[f64; 3]>,
+) -> Result<(Image, Value)> {
+    let live = LiveOpts {
+        wireframe,
+        grid,
+        zoom,
+        supersample,
+        direction,
+        ..LiveOpts::default()
+    };
+    render_live_scene(project, width, height, view, &live)
 }
 
 fn draw_chrome(img: &mut Image, info: &Value, root: &Path) {
@@ -486,11 +658,36 @@ fn draw_chrome(img: &mut Image, info: &Value, root: &Path) {
             bits.push(format!("{parts} parts"));
         }
     }
+    if info.get("section").and_then(|v| v.as_bool()) == Some(true) {
+        let axis = info.get("section_axis").and_then(|v| v.as_str()).unwrap_or("z");
+        let off = info.get("section_offset").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        bits.push(format!("section {axis}={off:.1}"));
+    }
+    if let Some(e) = info.get("explode").and_then(|v| v.as_f64()) {
+        if e > 0.0 {
+            bits.push(format!("explode {e:.2}"));
+        }
+    }
+    if let Some(c) = info.get("compare").and_then(|v| v.as_i64()) {
+        let cur = info.get("version").and_then(|v| v.as_i64()).unwrap_or(0);
+        bits.push(format!("compare v{c} (red) vs v{cur} (green)"));
+    }
+    if let Some(picked) = info.get("picked").and_then(|v| v.as_str()) {
+        bits.push(format!("part: {picked}"));
+    }
     if info.get("model_changed").and_then(|v| v.as_bool()) == Some(true) {
         bits.push("model.rhai changed, run claude3d build".into());
     }
-    img.fill_rect(0, h as i32 - 24, w as i32, h as i32, [255, 255, 255]);
-    img.text(10, h as i32 - 19, &bits.join("  \u{00b7}  "), 12, MUTED);
+    let top = h as i32 - 38;
+    img.fill_rect(0, top, w as i32, h as i32, [255, 255, 255]);
+    img.text(10, top + 4, &bits.join("  \u{00b7}  "), 12, MUTED);
+    img.text(
+        10,
+        top + 20,
+        "X section  Z axis  [ ] offset  E explode  C compare  click part  W wireframe  G grid  1-4 views  R reset",
+        11,
+        MUTED,
+    );
 }
 
 fn window_title(info: &Value, root: &Path) -> String {
@@ -546,6 +743,91 @@ fn saved_f64(state: &Value, key: &str, default: f64) -> f64 {
     state.get(key).and_then(|v| v.as_f64()).unwrap_or(default)
 }
 
+fn section_range(root: &Path, axis: usize) -> (f64, f64) {
+    let state = load_state(root).ok();
+    let v = state.as_ref().map(current_version).unwrap_or(0);
+    if v >= 1 {
+        if let Ok(meta) = version_meta(root, v) {
+            if let Some(t) = meta.get("totals") {
+                let lo = t
+                    .get("bbox_min")
+                    .and_then(|a| a.get(axis))
+                    .and_then(|x| x.as_f64());
+                let hi = t
+                    .get("bbox_max")
+                    .and_then(|a| a.get(axis))
+                    .and_then(|x| x.as_f64());
+                if let (Some(a), Some(b)) = (lo, hi) {
+                    if b > a {
+                        return (a, b);
+                    }
+                }
+            }
+        }
+    }
+    (0.0, 10.0)
+}
+
+fn previous_version(root: &Path) -> Option<i64> {
+    let state = load_state(root).ok()?;
+    let v = current_version(&state);
+    if v > 1 {
+        Some(v - 1)
+    } else {
+        None
+    }
+}
+
+fn axis_label(axis: usize) -> &'static str {
+    match axis {
+        0 => "x",
+        1 => "y",
+        _ => "z",
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_live_state(
+    root: &Path,
+    pid: i64,
+    w: usize,
+    h: usize,
+    view_name: &str,
+    az: f64,
+    el: f64,
+    zoom: f64,
+    wire: bool,
+    grid: bool,
+    section_on: bool,
+    section_axis: usize,
+    section_offset: f64,
+    explode: f64,
+    compare: bool,
+) {
+    let mut st = read_viewer_state(root).as_object().cloned().unwrap_or_default();
+    st.insert("pid".into(), Value::from(pid));
+    st.insert("project".into(), Value::String(root.to_string_lossy().into_owned()));
+    st.insert("geometry".into(), Value::String(format!("{w}x{h}")));
+    st.insert("view".into(), Value::String(view_name.to_string()));
+    st.insert("azimuth".into(), Value::from((az * 1e5).round() / 1e5));
+    st.insert("elevation".into(), Value::from((el * 1e5).round() / 1e5));
+    st.insert("wireframe".into(), Value::Bool(wire));
+    st.insert("grid".into(), Value::Bool(grid));
+    st.insert("zoom".into(), Value::from((zoom * 1e3).round() / 1e3));
+    st.insert("section".into(), Value::Bool(section_on));
+    st.insert("section_axis".into(), Value::String(axis_label(section_axis).into()));
+    st.insert(
+        "section_offset".into(),
+        Value::from((section_offset * 100.0).round() / 100.0),
+    );
+    st.insert("explode".into(), Value::from((explode * 100.0).round() / 100.0));
+    st.insert("compare".into(), Value::Bool(compare));
+    if pid != 0 {
+        st.insert("started".into(), Value::String(now_iso()));
+    }
+    let _ = write_viewer_state(root, &Value::Object(st));
+}
+
 fn run_viewer_inner(
     root: &Path,
     view: Option<&str>,
@@ -588,6 +870,21 @@ fn run_viewer_inner(
     let mut zoom = saved_f64(&saved, "zoom", 1.0).clamp(0.35, 5.0);
     let mut wire = wireframe.unwrap_or_else(|| saved.get("wireframe").and_then(|v| v.as_bool()).unwrap_or(false));
     let mut use_grid = grid.unwrap_or_else(|| saved.get("grid").and_then(|v| v.as_bool()).unwrap_or(false));
+    let mut section_on = saved.get("section").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut section_axis = match saved.get("section_axis").and_then(|v| v.as_str()) {
+        Some("x") => 0,
+        Some("y") => 1,
+        _ => 2,
+    };
+    let (sec_lo0, sec_hi0) = section_range(root, section_axis);
+    let mut section_offset = saved
+        .get("section_offset")
+        .and_then(|v| v.as_f64())
+        .unwrap_or((sec_lo0 + sec_hi0) / 2.0)
+        .clamp(sec_lo0, sec_hi0);
+    let mut explode = saved_f64(&saved, "explode", 0.0).clamp(0.0, 3.0);
+    let mut compare_on = saved.get("compare").and_then(|v| v.as_bool()).unwrap_or(false);
+    let mut selected: Option<String> = None;
 
     // Window size from saved geometry or defaults.
     let (mut win_w, mut win_h) = (960usize, 700usize);
@@ -616,28 +913,60 @@ fn run_viewer_inner(
     })?;
     window.set_target_fps(30);
 
-    let save_state = |pid: i64, w: usize, h: usize, view_name: &str, az: f64, el: f64, zoom: f64, wire: bool, grid: bool| {
-        let mut st = read_viewer_state(root).as_object().cloned().unwrap_or_default();
-        st.insert("pid".into(), Value::from(pid));
-        st.insert("project".into(), Value::String(root.to_string_lossy().into_owned()));
-        st.insert("geometry".into(), Value::String(format!("{w}x{h}")));
-        st.insert("view".into(), Value::String(view_name.to_string()));
-        st.insert("azimuth".into(), Value::from((az * 1e5).round() / 1e5));
-        st.insert("elevation".into(), Value::from((el * 1e5).round() / 1e5));
-        st.insert("wireframe".into(), Value::Bool(wire));
-        st.insert("grid".into(), Value::Bool(grid));
-        st.insert("zoom".into(), Value::from((zoom * 1e3).round() / 1e3));
-        if pid != 0 {
-            st.insert("started".into(), Value::String(now_iso()));
-        }
-        let _ = write_viewer_state(root, &Value::Object(st));
+    let save_state = |pid: i64,
+                      w: usize,
+                      h: usize,
+                      view_name: &str,
+                      az: f64,
+                      el: f64,
+                      zoom: f64,
+                      wire: bool,
+                      grid: bool,
+                      section_on: bool,
+                      section_axis: usize,
+                      section_offset: f64,
+                      explode: f64,
+                      compare_on: bool| {
+        write_live_state(
+            root,
+            pid,
+            w,
+            h,
+            view_name,
+            az,
+            el,
+            zoom,
+            wire,
+            grid,
+            section_on,
+            section_axis,
+            section_offset,
+            explode,
+            compare_on,
+        );
     };
-    save_state(std::process::id() as i64, win_w, win_h, &view_name, az, el, zoom, wire, use_grid);
+    save_state(
+        std::process::id() as i64,
+        win_w,
+        win_h,
+        &view_name,
+        az,
+        el,
+        zoom,
+        wire,
+        use_grid,
+        section_on,
+        section_axis,
+        section_offset,
+        explode,
+        compare_on,
+    );
 
     let mut last_fp = fingerprint(root);
     let mut last_info = Value::Object(Map::new());
     let mut frame_buf: Vec<u32> = vec![0; win_w * win_h];
     let mut last_mouse: Option<(f32, f32)> = None;
+    let mut press_pos: Option<(f32, f32)> = None;
     let mut dragging = false;
     let mut last_render = std::time::Instant::now();
     let mut dirty = true;
@@ -657,7 +986,7 @@ fn run_viewer_inner(
             last_fp = fp;
             dirty = true;
         }
-        // Input: drag to rotate.
+        // Input: drag to rotate; click to pick a part.
         let mouse = window.get_mouse_pos(minifb::MouseMode::Clamp);
         if window.get_mouse_down(minifb::MouseButton::Left) {
             if let (Some((x, y)), Some((lx, ly))) = (mouse, last_mouse) {
@@ -669,9 +998,41 @@ fn run_viewer_inner(
                     dirty = true;
                 }
             }
+            if !dragging {
+                press_pos = mouse.map(|(x, y)| (x, y));
+            }
             dragging = true;
         } else {
+            if dragging {
+                if let (Some((px, py)), Some((mx, my))) = (press_pos, mouse) {
+                    let dx = mx - px;
+                    let dy = my - py;
+                    if dx * dx + dy * dy < 16.0 {
+                        let live = LiveOpts {
+                            wireframe: wire,
+                            grid: use_grid,
+                            zoom,
+                            supersample: 2,
+                            direction: if view_name == "custom" { custom_dir } else { None },
+                            section: if section_on {
+                                Some(Section {
+                                    axis: section_axis,
+                                    offset: section_offset,
+                                    keep: "min".into(),
+                                })
+                            } else {
+                                None
+                            },
+                            explode,
+                            compare: if compare_on { previous_version(root) } else { None },
+                        };
+                        selected = pick_at(root, win_w, win_h, &view_name, &live, mx as f64, my as f64);
+                        dirty = true;
+                    }
+                }
+            }
             dragging = false;
+            press_pos = None;
         }
         last_mouse = mouse;
         if let Some((_sx, sy)) = window.get_scroll_wheel() {
@@ -730,6 +1091,43 @@ fn run_viewer_inner(
             wire = !wire;
             dirty = true;
         }
+        if pressed(minifb::Key::X) {
+            section_on = !section_on;
+            if section_on {
+                let (lo, hi) = section_range(root, section_axis);
+                section_offset = (lo + hi) / 2.0;
+            }
+            dirty = true;
+        }
+        if pressed(minifb::Key::Z) {
+            section_axis = (section_axis + 1) % 3;
+            let (lo, hi) = section_range(root, section_axis);
+            section_offset = (lo + hi) / 2.0;
+            if section_on {
+                dirty = true;
+            }
+        }
+        if pressed(minifb::Key::LeftBracket) || pressed(minifb::Key::RightBracket) {
+            section_on = true;
+            let (lo, hi) = section_range(root, section_axis);
+            let step = ((hi - lo) / 20.0).max(0.5);
+            if pressed(minifb::Key::LeftBracket) {
+                section_offset = (section_offset - step).clamp(lo, hi);
+            } else {
+                section_offset = (section_offset + step).clamp(lo, hi);
+            }
+            dirty = true;
+        }
+        if pressed(minifb::Key::E) {
+            explode = if explode > 0.0 { 0.0 } else { 1.0 };
+            dirty = true;
+        }
+        if pressed(minifb::Key::C) {
+            if previous_version(root).is_some() {
+                compare_on = !compare_on;
+                dirty = true;
+            }
+        }
         if pressed(minifb::Key::R) {
             view_name = "iso".into();
             custom_dir = None;
@@ -742,18 +1140,26 @@ fn run_viewer_inner(
         }
         if dirty && last_render.elapsed() >= Duration::from_millis(25) {
             let ss = if win_w * win_h > 1_600_000 { 1 } else { 2 };
-            let rendered = render_live_frame(
-                root,
-                win_w,
-                win_h,
-                &view_name,
-                wire,
-                use_grid,
+            let live = LiveOpts {
+                wireframe: wire,
+                grid: use_grid,
                 zoom,
-                ss,
-                if view_name == "custom" { custom_dir } else { None },
-            );
-            let (mut img, info) = match rendered {
+                supersample: ss,
+                direction: if view_name == "custom" { custom_dir } else { None },
+                section: if section_on {
+                    Some(Section {
+                        axis: section_axis,
+                        offset: section_offset,
+                        keep: "min".into(),
+                    })
+                } else {
+                    None
+                },
+                explode,
+                compare: if compare_on { previous_version(root) } else { None },
+            };
+            let rendered = render_live_scene(root, win_w, win_h, &view_name, &live);
+            let (mut img, mut info) = match rendered {
                 Ok(v) => v,
                 Err(exc) => {
                     let msg = exc.0.lines().next().unwrap_or("Render failed").to_string();
@@ -773,6 +1179,11 @@ fn run_viewer_inner(
                     )
                 }
             };
+            if let Some(picked) = &selected {
+                if let Some(obj) = info.as_object_mut() {
+                    obj.insert("picked".into(), Value::String(picked.clone()));
+                }
+            }
             draw_chrome(&mut img, &info, root);
             frame_buf = img.data.iter().map(|c| hex(*c)).collect();
             let title = window_title(&info, root);
@@ -780,7 +1191,22 @@ fn run_viewer_inner(
             last_info = info;
             dirty = false;
             last_render = std::time::Instant::now();
-            save_state(std::process::id() as i64, win_w, win_h, &view_name, az, el, zoom, wire, use_grid);
+            save_state(
+                std::process::id() as i64,
+                win_w,
+                win_h,
+                &view_name,
+                az,
+                el,
+                zoom,
+                wire,
+                use_grid,
+                section_on,
+                section_axis,
+                section_offset,
+                explode,
+                compare_on,
+            );
         }
         if let Err(exc) = window.update_with_buffer(&frame_buf, win_w, win_h) {
             // Keep the window alive on a transient buffer error.
@@ -792,7 +1218,22 @@ fn run_viewer_inner(
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    save_state(0, win_w, win_h, &view_name, az, el, zoom, wire, use_grid);
+    save_state(
+        0,
+        win_w,
+        win_h,
+        &view_name,
+        az,
+        el,
+        zoom,
+        wire,
+        use_grid,
+        section_on,
+        section_axis,
+        section_offset,
+        explode,
+        compare_on,
+    );
     Ok(0)
 }
 

@@ -11,6 +11,8 @@ const GUIDE: &str = r#"// Parametric model for this build.
 //
 // Keep every important size in params so an agent can change it by name.
 // Units are millimeters. Put the part on the XY plane (Z up) when you can.
+// Fastener helpers: screw_hole(part,x,y,d,depth), screw_boss(...), heat_set_insert(...),
+// snap_hook(...), screw_clearance_diameter(nominal).
 "#;
 
 pub fn minimal() -> String {

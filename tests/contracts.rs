@@ -10,6 +10,8 @@ use claude3d::project::*;
 use claude3d::stress::analyze_stress;
 use claude3d::viewer;
 use claude3d::viewer::{angles_to_direction, clean_geometry, direction_to_angles, render_live_frame, viewer_command};
+use claude3d::render::Section;
+use claude3d::viewer::{render_live_scene, LiveOpts};
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -668,3 +670,133 @@ fn live_viewer_helpers_and_frame() {
     let uniq: std::collections::HashSet<[u8; 3]> = img.data.iter().cloned().collect();
     assert!(uniq.len() >= 3, "no-build image colors {}", uniq.len());
 }
+
+#[test]
+fn analytic_step_and_print_check() {
+    no_viewer();
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("analytic");
+    init(&root, "Analytic", "minimal");
+    write_model(
+        &root,
+        r#"fn build(p) {
+  let body = rounded_rect_extrude(40, 30, 4, 8);
+  let hole = cylinder(2.2, 20);
+  body - translate(hole, 0, 0, 4)
+}
+"#,
+    );
+    let b = build(&root, "analytic body");
+    assert_eq!(b["version"], 1);
+    let sidecar = root.join("versions/v1/parts");
+    let brep = fs::read_dir(&sidecar)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.to_string_lossy().ends_with(".brep.json"))
+        .expect("B-rep sidecar missing");
+    assert!(brep.is_file());
+    let er = action_export(&root, "step", None).unwrap();
+    let notes: Vec<String> = er["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(notes.iter().any(|n| n.contains("analytic planar faces and cylinders")), "{notes:?}");
+    let step_path = fs::read_dir(root.join("out/step"))
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.extension().and_then(|s| s.to_str()) == Some("step"))
+        .unwrap();
+    let step = fs::read_to_string(&step_path).unwrap();
+    assert!(step.contains("CYLINDRICAL_SURFACE"), "no analytic cylinder");
+    assert!(step.contains("PLANE"), "no planes");
+    assert!(step.contains("CIRCLE"), "no circle edges");
+    assert!(step.contains("ADVANCED_FACE"), "no advanced faces");
+    assert!(step.contains("EDGE_CURVE"), "no shared edges");
+
+    let ck = action_check(&root, Some("bambu-a1-mini"), 45.0, None).unwrap();
+    assert_eq!(ck["version"], 1);
+    assert_eq!(ck["printer"]["name"], "bambu-a1-mini");
+    assert_eq!(ck["settings"]["overhang_deg"], 45.0);
+    assert!(ck["settings"]["min_wall_mm"].as_f64().unwrap() > 0.0);
+    assert!(!ck["parts"].as_array().unwrap().is_empty());
+    assert!(ck["verdict"] == "ok" || ck["verdict"] == "warnings");
+
+    write_model(&root, "fn build(p) { box(400, 400, 20) }\n");
+    build(&root, "too big");
+    let ck2 = action_check(&root, Some("bambu-a1-mini"), 45.0, None).unwrap();
+    assert_eq!(ck2["verdict"], "warnings");
+    let warns: Vec<String> = ck2["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(warns.iter().any(|w| w.contains("fit")), "{warns:?}");
+    assert!(action_check(&root, Some("bambu-a1-mini"), 45.0, Some("nope")).is_err());
+}
+
+#[test]
+fn rhai_fastener_and_snap_helpers() {
+    no_viewer();
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("fasteners");
+    init(&root, "Fasteners", "minimal");
+    write_model(
+        &root,
+        r#"fn build(p) {
+  let plate = rounded_rect_extrude(50, 40, 4, 6);
+  let threaded = screw_hole(plate, 12, 0, screw_clearance_diameter(4.0), 0);
+  let inserted = heat_set_insert(threaded, -12, 0, 4.0, 4.0);
+  let boss = translate(screw_boss(9.0, 3.4, 10.0), 0, 10, 0);
+  let hook = snap_hook(18.0, 8.0, 2.0, 2.0);
+  let hook2 = snap_fit(18.0, 8.0, 2.0, 2.0);
+  #{ plate: inserted, boss: boss, hook: hook, hook2: hook2 }
+}
+"#,
+    );
+    let b = build(&root, "helpers");
+    let parts = b["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 4, "{parts:?}");
+    for p in parts {
+        assert!(p["volume_mm3"].as_f64().unwrap() > 0.0, "{p}");
+        assert_eq!(p["watertight"], true, "{p}");
+    }
+    write_model(&root, "fn build(p) { screw_boss(5, 6, 10) }\n");
+    let e = action_build(&root, "bad", None).unwrap_err();
+    assert!(e.0.contains("bore") || e.0.contains("smaller"), "{}", e.0);
+}
+
+#[test]
+fn live_scene_section_explode_compare() {
+    no_viewer();
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("live");
+    init(&root, "Live", "minimal");
+    write_model(&root, "fn build(p) { #{ a: box(20, 10, 10), b: translate(box(8, 8, 8), 30, 0, 0) } }\n");
+    build(&root, "v1");
+    write_model(&root, "fn build(p) { #{ a: box(24, 10, 10), b: translate(box(8, 8, 8), 34, 0, 0) } }\n");
+    build(&root, "v2");
+    let opts = LiveOpts {
+        section: Some(Section { axis: 2, offset: 5.0, keep: "min".into() }),
+        explode: 0.6,
+        compare: Some(1),
+        ..LiveOpts::default()
+    };
+    let (img, info) = render_live_scene(&root, 480, 360, "iso", &opts).unwrap();
+    assert_eq!(img.w, 480);
+    assert_eq!(img.h, 360);
+    assert_eq!(info["version"], 2);
+    assert_eq!(info["section"], true);
+    assert_eq!(info["section_axis"], "z");
+    assert_eq!(info["section_offset"], 5.0);
+    assert_eq!(info["explode"], 0.6);
+    assert_eq!(info["compare"], 1);
+    let uniq: std::collections::HashSet<[u8; 3]> = img.data.iter().cloned().collect();
+    assert!(uniq.len() >= 8);
+    let (plain, pinfo) = render_live_scene(&root, 320, 240, "front", &LiveOpts::default()).unwrap();
+    assert_eq!(pinfo["compare"], Value::Null);
+    assert!(plain.data.iter().any(|c| *c != plain.data[0]));
+}
+

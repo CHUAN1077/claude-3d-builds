@@ -101,10 +101,18 @@ impl Plane {
     }
 }
 
+/// Exact surface metadata kept beside a tessellated polygon so STEP export can
+/// rebuild analytic faces instead of only triangles.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Analytic {
+    Cylinder { origin: V3, axis: V3, radius: f64 },
+}
+
 #[derive(Clone, Debug)]
 pub struct Polygon {
     pub vertices: Vec<V3>,
     pub plane: Plane,
+    pub analytic: Option<Analytic>,
 }
 
 impl Polygon {
@@ -119,7 +127,7 @@ impl Polygon {
                 break;
             }
         }
-        plane.map(|plane| Polygon { vertices, plane })
+        plane.map(|plane| Polygon { vertices, plane, analytic: None })
     }
     pub fn flip(&mut self) {
         self.vertices.reverse();
@@ -193,12 +201,14 @@ fn split_polygon(
                 }
             }
             if f.len() >= 3 {
-                if let Some(p) = Polygon::new(f) {
+                if let Some(mut p) = Polygon::new(f) {
+                    p.analytic = polygon.analytic.clone();
                     front.push(p);
                 }
             }
             if b.len() >= 3 {
-                if let Some(p) = Polygon::new(b) {
+                if let Some(mut p) = Polygon::new(b) {
+                    p.analytic = polygon.analytic.clone();
                     back.push(p);
                 }
             }
@@ -442,6 +452,27 @@ impl Mesh {
     fn repair_tjunctions(&mut self) {
         let verts = &self.verts;
         let tol2 = 1e-5_f64 * 1e-5_f64;
+        // Spatial grid keyed by vertex position. Edges scan only the cells
+        // their bounding box touches instead of every vertex in the mesh.
+        let mut total_len = 0.0;
+        let mut edge_count = 0usize;
+        for f in &self.faces {
+            for k in 0..3 {
+                total_len += (verts[f[(k + 1) % 3]] - verts[f[k]]).length();
+                edge_count += 1;
+            }
+        }
+        let avg_edge = if edge_count > 0 { total_len / edge_count as f64 } else { 1.0 };
+        let cell = avg_edge.max(1e-3);
+        let mut grid: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+        if verts.len() <= 256 {
+            // Small meshes are faster with a direct scan.
+        } else {
+            for (vi, v) in verts.iter().enumerate() {
+                grid.entry(cell_key(*v, cell)).or_default().push(vi);
+            }
+        }
+        let use_grid = !grid.is_empty();
         let mut faces: Vec<[usize; 3]> = Vec::with_capacity(self.faces.len());
         for f in &self.faces {
             let mut poly: Vec<usize> = Vec::new();
@@ -459,16 +490,50 @@ impl Mesh {
                     continue;
                 }
                 let mut mids: Vec<(f64, usize)> = Vec::new();
-                for (vi, vp) in verts.iter().enumerate() {
+                let mut test_vertex = |vi: usize, vp: V3| {
                     if vi == a || vi == b {
-                        continue;
+                        return;
                     }
-                    let t = (*vp - va).dot(ab) / len2;
+                    let t = (vp - va).dot(ab) / len2;
                     if t > 1e-6 && t < 1.0 - 1e-6 {
                         let proj = va + ab * t;
-                        if (*vp - proj).dot(*vp - proj) <= tol2 {
+                        if (vp - proj).dot(vp - proj) <= tol2 {
                             mids.push((t, vi));
                         }
+                    }
+                };
+                if use_grid {
+                    let lo = cell_key(
+                        V3::new(va.x.min(vb.x), va.y.min(vb.y), va.z.min(vb.z)),
+                        cell,
+                    );
+                    let hi = cell_key(
+                        V3::new(va.x.max(vb.x), va.y.max(vb.y), va.z.max(vb.z)),
+                        cell,
+                    );
+                    let cells = (hi.0 - lo.0 + 1) as i128
+                        * (hi.1 - lo.1 + 1) as i128
+                        * (hi.2 - lo.2 + 1) as i128;
+                    if cells <= 4096 {
+                        for ix in lo.0..=hi.0 {
+                            for iy in lo.1..=hi.1 {
+                                for iz in lo.2..=hi.2 {
+                                    if let Some(list) = grid.get(&(ix, iy, iz)) {
+                                        for &vi in list {
+                                            test_vertex(vi, verts[vi]);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        for (vi, vp) in verts.iter().enumerate() {
+                            test_vertex(vi, *vp);
+                        }
+                    }
+                } else {
+                    for (vi, vp) in verts.iter().enumerate() {
+                        test_vertex(vi, *vp);
                     }
                 }
                 mids.sort_by(|x, y| x.0.partial_cmp(&y.0).unwrap_or(std::cmp::Ordering::Equal));
@@ -711,6 +776,9 @@ impl Shape {
                 let mut np = p.clone();
                 np.vertices = vertices;
                 np.plane.w += np.plane.normal.dot(d);
+                if let Some(Analytic::Cylinder { origin, .. }) = &mut np.analytic {
+                    *origin = *origin + d;
+                }
                 np
             })
             .collect();
@@ -818,12 +886,18 @@ pub fn cylinder_segments(radius: f64, height: f64, segments: usize) -> Shape {
     }
     for i in 0..n {
         let j = (i + 1) % n;
-        polys.push(poly(&[
+        let mut side = poly(&[
             bottom[i],
             bottom[j],
             top[j],
             top[i],
-        ]));
+        ]);
+        side.analytic = Some(Analytic::Cylinder {
+            origin: V3::new(0.0, 0.0, 0.0),
+            axis: V3::new(0.0, 0.0, 1.0),
+            radius: r,
+        });
+        polys.push(side);
     }
     polys.push(poly(&top));
     let mut bot_rev = bottom.clone();
@@ -1051,14 +1125,17 @@ fn ear_clip(points: &[(f64, f64)]) -> Vec<[usize; 3]> {
     tris
 }
 
-pub fn extrude_polygon_shape(points_xy: &[(f64, f64)], height: f64) -> Shape {
-    let pts = clean_polygon_2d(points_xy);
+fn extrude_polygon_shape_tagged(
+    pts: &[(f64, f64)],
+    height: f64,
+    tags: Option<&[Option<Analytic>]>,
+) -> Shape {
     if pts.len() < 3 {
         return Shape::empty();
     }
     let h = height;
     let mut polys: Vec<Polygon> = Vec::new();
-    let tris = ear_clip(&pts);
+    let tris = ear_clip(pts);
     for [a, b, c] in tris {
         let pa = pts[a];
         let pb = pts[b];
@@ -1079,14 +1156,23 @@ pub fn extrude_polygon_shape(points_xy: &[(f64, f64)], height: f64) -> Shape {
         let j = (i + 1) % n;
         let (x0, y0) = pts[i];
         let (x1, y1) = pts[j];
-        polys.push(poly(&[
+        let mut side = poly(&[
             V3::new(x0, y0, 0.0),
             V3::new(x1, y1, 0.0),
             V3::new(x1, y1, h),
             V3::new(x0, y0, h),
-        ]));
+        ]);
+        if let Some(tag) = tags.and_then(|t| t.get(i)).and_then(|t| t.clone()) {
+            side.analytic = Some(tag);
+        }
+        polys.push(side);
     }
     Shape::new(polys)
+}
+
+pub fn extrude_polygon_shape(points_xy: &[(f64, f64)], height: f64) -> Shape {
+    let pts = clean_polygon_2d(points_xy);
+    extrude_polygon_shape_tagged(&pts, height, None)
 }
 
 pub fn extrude_xz_shape(points_xz: &[(f64, f64)], width: f64) -> Shape {
@@ -1160,7 +1246,92 @@ pub fn rounded_rect_points(w: f64, d: f64, r: f64) -> Vec<(f64, f64)> {
 
 pub fn rounded_rect_extrude_shape(w: f64, d: f64, r: f64, h: f64) -> Shape {
     let pts = rounded_rect_points(w, d, r);
-    extrude_polygon_shape(&pts, h)
+    let max_r = (w.min(d) / 2.0 - 1e-6).max(0.0);
+    let r_eff = r.max(0.0).min(max_r);
+    let mut cleaned = clean_polygon_2d(&pts);
+    if r_eff < 1e-6 || cleaned.len() != pts.len() {
+        return extrude_polygon_shape_tagged(&cleaned, h, None);
+    }
+    // clean_polygon_2d reverses clockwise input; rounded_rect_points is already CCW.
+    if signed_area_2d(&pts) < 0.0 {
+        cleaned.reverse();
+    }
+    let corners = [
+        (w / 2.0 - r_eff, -d / 2.0 + r_eff),
+        (w / 2.0 - r_eff, d / 2.0 - r_eff),
+        (-w / 2.0 + r_eff, d / 2.0 - r_eff),
+        (-w / 2.0 + r_eff, -d / 2.0 + r_eff),
+    ];
+    let steps = 6usize;
+    let mut tags: Vec<Option<Analytic>> = Vec::with_capacity(pts.len());
+    for (cx, cy) in corners {
+        for k in 0..=steps {
+            if k < steps {
+                tags.push(Some(Analytic::Cylinder {
+                    origin: V3::new(cx, cy, 0.0),
+                    axis: V3::new(0.0, 0.0, 1.0),
+                    radius: r_eff,
+                }));
+            } else {
+                tags.push(None);
+            }
+        }
+    }
+    if signed_area_2d(&pts) < 0.0 {
+        tags.reverse();
+    }
+    extrude_polygon_shape_tagged(&cleaned, h, Some(&tags))
+}
+
+/// Standard metric clearance-hole diameters (ISO 273 medium series).
+pub fn screw_clearance_diameter(nominal: f64) -> f64 {
+    const TABLE: &[(f64, f64)] = &[
+        (2.0, 2.4),
+        (2.5, 2.9),
+        (3.0, 3.4),
+        (3.5, 3.9),
+        (4.0, 4.5),
+        (5.0, 5.5),
+        (6.0, 6.6),
+        (8.0, 9.0),
+    ];
+    for (m, d) in TABLE {
+        if (nominal - m).abs() < 0.01 {
+            return *d;
+        }
+    }
+    nominal * 1.08 + 0.2
+}
+
+/// Hollow cylindrical screw boss, base at z = 0 and top at z = height.
+pub fn screw_boss_shape(outer_d: f64, bore_d: f64, height: f64) -> Shape {
+    let zc = height / 2.0;
+    let outer = cylinder_segments((outer_d / 2.0).max(1e-3), height.max(1e-3), 48)
+        .translate(V3::new(0.0, 0.0, zc));
+    let bore = cylinder_segments((bore_d / 2.0).max(1e-3), height.max(1e-3) + 2.0, 48)
+        .translate(V3::new(0.0, 0.0, zc));
+    outer.subtract(&bore)
+}
+
+/// Cantilever snap hook extruded across width. Base strip spans z = 0..thickness;
+/// the catch tooth points down (-z) near x = length.
+pub fn snap_hook_shape(length: f64, width: f64, thickness: f64, tooth_height: f64) -> Shape {
+    let l = length.max(1e-3);
+    let t = thickness.max(1e-3);
+    let tl = t.min(l / 2.0);
+    let pts = if tooth_height <= 1e-6 {
+        vec![(0.0, 0.0), (l, 0.0), (l, t), (0.0, t)]
+    } else {
+        vec![
+            (0.0, 0.0),
+            (l - tl, 0.0),
+            (l - tl, -tooth_height),
+            (l, -tooth_height),
+            (l, t),
+            (0.0, t),
+        ]
+    };
+    extrude_xz_shape(&pts, width.max(1e-3))
 }
 
 // --------------------------------------------------------------------------- STL

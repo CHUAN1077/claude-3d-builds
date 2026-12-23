@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod brep;
 pub mod cli;
 pub mod export;
 pub mod materials;
@@ -8,6 +9,7 @@ pub mod mesh;
 pub mod model;
 pub mod physics;
 pub mod plan;
+pub mod printcheck;
 pub mod project;
 pub mod render;
 pub mod stress;

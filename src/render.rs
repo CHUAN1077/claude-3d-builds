@@ -694,22 +694,31 @@ impl Frame {
         if denom.abs() < 1e-12 {
             return;
         }
+        // Incremental barycentrics: compute once per row, step across x.
+        let a1 = (by - cy) / denom;
+        let b1 = (cx - bx) / denom;
+        let a2 = (cy - ay) / denom;
+        let b2 = (ax - cx) / denom;
+        let dac = a.2 - c.2;
+        let dbc = b.2 - c.2;
         for y in y0..=y1 {
-            let py = y as f64 + 0.5;
-            for x in x0..=x1 {
-                let px = x as f64 + 0.5;
-                let w1 = ((by - cy) * (px - cx) + (cx - bx) * (py - cy)) / denom;
-                let w2 = ((cy - ay) * (px - cx) + (ax - cx) * (py - cy)) / denom;
+            let py = y as f64 + 0.5 - cy;
+            let px0 = x0 as f64 + 0.5 - cx;
+            let mut w1 = a1 * px0 + b1 * py;
+            let mut w2 = a2 * px0 + b2 * py;
+            let mut depth = c.2 + w1 * dac + w2 * dbc;
+            let ddepth = a1 * dac + a2 * dbc;
+            let mut idx = y as usize * self.w + x0 as usize;
+            for _x in x0..=x1 {
                 let w3 = 1.0 - w1 - w2;
-                if w1 < -1e-7 || w2 < -1e-7 || w3 < -1e-7 {
-                    continue;
-                }
-                let depth = w1 * a.2 + w2 * b.2 + w3 * c.2;
-                let idx = y as usize * self.w + x as usize;
-                if depth > self.zbuf[idx] {
+                if w1 >= -1e-7 && w2 >= -1e-7 && w3 >= -1e-7 && depth > self.zbuf[idx] {
                     self.zbuf[idx] = depth;
                     self.rgb[idx] = color;
                 }
+                w1 += a1;
+                w2 += a2;
+                depth += ddepth;
+                idx += 1;
             }
         }
     }
@@ -725,55 +734,70 @@ fn render_frame(
     let mut frame = Frame::new(camera.width, camera.height);
     let (mn, mx) = bounds_of(parts, explode);
     let span = (mx - mn).length().max(1.0);
+    let section_mode = section.is_some() || double_sided;
     for (idx, part) in parts.iter().enumerate() {
         let shift = part_shift(parts, idx, explode, span);
         let base_color = hex_to_rgb_str(&part.color, "#8a94a6");
-        let verts: Vec<V3>;
-        let faces: Vec<[usize; 3]>;
-        let src: Vec<usize>;
+        let nf = part
+            .face_colors
+            .as_ref()
+            .map(|fc| fc.len())
+            .unwrap_or(0);
         if let Some(sec) = section {
             let shifted: Vec<V3> = part.mesh.verts.iter().map(|v| *v + shift).collect();
-            let (v, f, s) = clip_triangles(
+            let (verts, faces, src) = clip_triangles(
                 &shifted,
                 &part.mesh.faces,
                 sec.axis,
                 sec.offset,
                 sec.keep == "max",
             );
-            verts = v;
-            faces = f;
-            src = s;
-        } else {
-            verts = part.mesh.verts.iter().map(|v| *v + shift).collect();
-            faces = part.mesh.faces.clone();
-            src = (0..faces.len()).collect();
-        }
-        if faces.is_empty() {
-            continue;
-        }
-        let proj: Vec<(f64, f64, f64)> = verts.iter().map(|v| camera.project(*v)).collect();
-        let nf = part
-            .face_colors
-            .as_ref()
-            .map(|fc| fc.len())
-            .unwrap_or(0);
-        for (fi, f) in faces.iter().enumerate() {
-            let a = verts[f[0]];
-            let b = verts[f[1]];
-            let c = verts[f[2]];
-            let normal = (b - a).cross(c - a);
-            let section_mode = section.is_some() || double_sided;
-            if !section_mode && normal.dot(camera.view_dir) <= 0.0 {
+            if faces.is_empty() {
                 continue;
             }
-            let base = if nf > 0 {
-                let fc = part.face_colors.as_ref().unwrap();
-                fc[src[fi].min(fc.len() - 1)]
+            let proj: Vec<(f64, f64, f64)> = verts.iter().map(|v| camera.project(*v)).collect();
+            for (fi, f) in faces.iter().enumerate() {
+                let a = verts[f[0]];
+                let b = verts[f[1]];
+                let c = verts[f[2]];
+                let normal = (b - a).cross(c - a);
+                let base = if nf > 0 {
+                    let fc = part.face_colors.as_ref().unwrap();
+                    fc[src[fi].min(fc.len() - 1)]
+                } else {
+                    base_color
+                };
+                let color = shade(base, normal, section_mode);
+                frame.raster_triangle(proj[f[0]], proj[f[1]], proj[f[2]], color);
+            }
+        } else {
+            // Fast path: no clipping, no face or vertex vector copies.
+            let verts = &part.mesh.verts;
+            let proj: Vec<(f64, f64, f64)> = if shift.x == 0.0
+                && shift.y == 0.0
+                && shift.z == 0.0
+            {
+                verts.iter().map(|v| camera.project(*v)).collect()
             } else {
-                base_color
+                verts.iter().map(|v| camera.project(*v + shift)).collect()
             };
-            let color = shade(base, normal, section_mode);
-            frame.raster_triangle(proj[f[0]], proj[f[1]], proj[f[2]], color);
+            for (fi, f) in part.mesh.faces.iter().enumerate() {
+                let a = verts[f[0]] + shift;
+                let b = verts[f[1]] + shift;
+                let c = verts[f[2]] + shift;
+                let normal = (b - a).cross(c - a);
+                if !section_mode && normal.dot(camera.view_dir) <= 0.0 {
+                    continue;
+                }
+                let base = if nf > 0 {
+                    let fc = part.face_colors.as_ref().unwrap();
+                    fc[fi.min(fc.len() - 1)]
+                } else {
+                    base_color
+                };
+                let color = shade(base, normal, section_mode);
+                frame.raster_triangle(proj[f[0]], proj[f[1]], proj[f[2]], color);
+            }
         }
     }
     frame
@@ -1207,6 +1231,59 @@ fn render_view_inner(
         }
     }
     Ok(base)
+}
+
+/// Pick the topmost-looking part under a screen point (smallest projected box).
+pub fn part_at(
+    parts: &[RenderPart],
+    view: &str,
+    dir: Option<[f64; 3]>,
+    width: usize,
+    height: usize,
+    opts: &RenderOpts,
+    px: f64,
+    py: f64,
+) -> Option<String> {
+    if parts.is_empty() {
+        return None;
+    }
+    let (mn, mx) = match opts.bounds {
+        Some((a, b)) => (a, b),
+        None => bounds_of(parts, opts.explode),
+    };
+    let camera = match dir {
+        Some(d) => Camera::new(mn, mx, view, V3::new(d[0], d[1], d[2]), width, height, 0.09),
+        None => Camera::from_named(mn, mx, view, width, height, 0.09),
+    }
+    .ok()?;
+    let span = (mx - mn).length().max(1.0);
+    let mut best: Option<(String, f64)> = None;
+    for (idx, part) in parts.iter().enumerate() {
+        let shift = part_shift(parts, idx, opts.explode, span);
+        let (a, b) = part.mesh.bounds();
+        let mut minx = f64::INFINITY;
+        let mut maxx = f64::NEG_INFINITY;
+        let mut miny = f64::INFINITY;
+        let mut maxy = f64::NEG_INFINITY;
+        for x in [a.x, b.x] {
+            for y in [a.y, b.y] {
+                for z in [a.z, b.z] {
+                    let q = camera.project(V3::new(x, y, z) + shift);
+                    minx = minx.min(q.0);
+                    maxx = maxx.max(q.0);
+                    miny = miny.min(q.1);
+                    maxy = maxy.max(q.1);
+                }
+            }
+        }
+        if px >= minx && px <= maxx && py >= miny && py <= maxy {
+            let area = (maxx - minx) * (maxy - miny);
+            if best.as_ref().map(|(_, cur)| area < *cur).unwrap_or(true) {
+                best = Some((part.name.clone(), area));
+            }
+        }
+    }
+    best.map(|(n, _)| n)
 }
 
 pub fn render_view_simple(

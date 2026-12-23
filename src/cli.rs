@@ -4,6 +4,7 @@ use crate::actions;
 use crate::mcp;
 use crate::materials::{MATERIALS, PRINTERS, PROCESSES};
 use crate::measure::format_measure_text;
+use crate::printcheck::format_check_text;
 use crate::project::{
     current_version, find_project, load_state, model_defaults, version_meta,
 };
@@ -132,6 +133,16 @@ struct MeasureArgs {
     thickness: bool,
     #[arg(long = "samples", default_value_t = 1200)]
     samples: usize,
+}
+
+#[derive(Args)]
+struct CheckArgs {
+    #[arg(long = "printer", help = "Printer profile to check against (default: project printer).")]
+    printer: Option<String>,
+    #[arg(long = "overhang", default_value_t = 45.0, help = "Overhang angle limit in degrees.")]
+    overhang: f64,
+    #[arg(long = "part", help = "Check only this part.")]
+    part: Option<String>,
 }
 
 #[derive(Args)]
@@ -271,6 +282,8 @@ enum Cmd {
     Parts(PartsArgs),
     #[command(about = "Measure sizes, mass, validity and wall thickness.")]
     Measure(MeasureArgs),
+    #[command(about = "Check printability against a printer profile: bed fit, overhangs, walls.")]
+    Check(CheckArgs),
     #[command(about = "Render preview images.")]
     Render(RenderArgs),
     #[command(name = "try", about = "Try-it checks: tip, clearance, insert.")]
@@ -685,6 +698,21 @@ fn dispatch(cli: &Cli) -> Result<i32> {
                 print_json(&res);
             } else {
                 println!("{}", format_measure_text(&res));
+            }
+            Ok(0)
+        }
+        Cmd::Check(a) => {
+            let root = root(&cli.project)?;
+            let res = actions::action_check(
+                &root,
+                a.printer.as_deref(),
+                a.overhang,
+                a.part.as_deref(),
+            )?;
+            if json {
+                print_json(&res);
+            } else {
+                println!("{}", format_check_text(&res));
             }
             Ok(0)
         }

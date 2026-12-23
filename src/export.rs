@@ -82,52 +82,52 @@ fn export_stl(
 }
 
 // --------------------------------------------------------------------------- STEP (faceted B-rep)
-fn step_str(s: &str) -> String {
+pub(crate) fn step_str(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-fn step_num(v: f64) -> String {
-    if v.abs() < 1e-12 {
-        return "0.".to_string();
+pub(crate) fn step_num(v: f64) -> String {
+    let v = if v.abs() < 1e-12 { 0.0 } else { v };
+    let mut s = format!("{:.6}", v);
+    while s.ends_with('0') {
+        s.pop();
     }
-    let s = format!("{:.6}", v);
-    let s = s.trim_end_matches('0').to_string();
-    if s.ends_with('.') {
-        s
-    } else {
-        s
+    if !s.contains('.') {
+        s.push('.');
     }
+    s
 }
 
-fn step_dir(v: V3) -> String {
+pub(crate) fn step_dir(v: V3) -> String {
     format!("({},{},{})", step_num(v.x), step_num(v.y), step_num(v.z))
 }
 
-struct StepBuilder {
-    next: i64,
-    lines: Vec<String>,
+pub(crate) struct StepBuilder {
+    pub next: i64,
+    pub lines: Vec<String>,
 }
 
 impl StepBuilder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         StepBuilder {
             next: 1,
             lines: Vec::new(),
         }
     }
-    fn add(&mut self, body: String) -> i64 {
+    pub(crate) fn add(&mut self, body: String) -> i64 {
         let id = self.next;
         self.next += 1;
         self.lines.push(format!("#{id} = {body};"));
         id
     }
-    fn head(&mut self, file_name: &str) {
+    pub(crate) fn head_for(&mut self, file_name: &str, description: &str) {
         let dt = crate::util::now_iso();
         self.lines.push("ISO-10303-21;".into());
         self.lines.push("HEADER;".into());
-        self.lines.push(
-            "FILE_DESCRIPTION(('claude3d faceted mesh export'),'2;1');".into(),
-        );
+        self.lines.push(format!(
+            "FILE_DESCRIPTION(('{}'),'2;1');",
+            step_str(description)
+        ));
         self.lines.push(format!(
             "FILE_NAME('{}','{}',('claude3d'),(''),'claude3d 2.0','claude3d 2.0','');",
             step_str(file_name),
@@ -139,9 +139,15 @@ impl StepBuilder {
     }
 }
 
-fn step_write(path: &Path, title: &str, meshes: &[(String, Mesh)]) -> Result<()> {
+pub(crate) struct StepDoc {
+    pub b: StepBuilder,
+    pub pds: i64,
+    pub origin: i64,
+}
+
+pub(crate) fn step_doc_start(title: &str, description: &str) -> StepDoc {
     let mut b = StepBuilder::new();
-    b.head(&format!("{}.step", safe_name(title, "model")));
+    b.head_for(&format!("{}.step", safe_name(title, "model")), description);
     let app = b.add("APPLICATION_CONTEXT('configuration controlled 3d designs of mechanical parts and assemblies')".into());
     b.add(format!(
         "APPLICATION_PROTOCOL_DEFINITION('international standard','config_control_design',1994,#{app})"
@@ -162,6 +168,57 @@ fn step_write(path: &Path, title: &str, meshes: &[(String, Mesh)]) -> Result<()>
     let dz = b.add("DIRECTION('',(0.,0.,1.))".into());
     let dx = b.add("DIRECTION('',(1.,0.,0.))".into());
     let origin = b.add(format!("AXIS2_PLACEMENT_3D('',#{cp0},#{dz},#{dx})"));
+    StepDoc { b, pds, origin }
+}
+
+pub(crate) fn step_doc_finish(
+    doc: StepDoc,
+    path: &Path,
+    title: &str,
+    breps: &[i64],
+    uncertainty: &str,
+) -> Result<()> {
+    let StepDoc { mut b, pds, origin } = doc;
+    let items = breps
+        .iter()
+        .map(|i| format!("#{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let ctx_id = b.next;
+    let unc_id = ctx_id + 1;
+    let len_id = ctx_id + 2;
+    let ang_id = ctx_id + 3;
+    let sol_id = ctx_id + 4;
+    b.next += 5;
+    b.lines.push(format!(
+        "#{ctx_id} = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc_id})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len_id},#{ang_id},#{sol_id})) REPRESENTATION_CONTEXT('','','') );"
+    ));
+    b.lines.push(format!(
+        "#{unc_id} = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE({uncertainty}),#{len_id},'distance_accuracy_value','');"
+    ));
+    b.lines.push(format!(
+        "#{len_id} = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );"
+    ));
+    b.lines.push(format!(
+        "#{ang_id} = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );"
+    ));
+    b.lines.push(format!(
+        "#{sol_id} = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );"
+    ));
+    let sr = b.add(format!(
+        "SHAPE_REPRESENTATION('{}',(#{origin},{items}),#{ctx_id})",
+        step_str(title)
+    ));
+    b.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{sr})"));
+    b.lines.push("ENDSEC;".into());
+    b.lines.push("END-ISO-10303-21;".into());
+    let text = b.lines.join("\n") + "\n";
+    ctx(fs::write(path, text), "Cannot write STEP file")
+}
+
+fn step_write(path: &Path, title: &str, meshes: &[(String, Mesh)]) -> Result<()> {
+    let mut doc = step_doc_start(title, "claude3d faceted mesh export");
+    let b = &mut doc.b;
     let mut breps: Vec<i64> = Vec::new();
 
     for (name, mesh) in meshes {
@@ -245,41 +302,7 @@ fn step_write(path: &Path, title: &str, meshes: &[(String, Mesh)]) -> Result<()>
     if breps.is_empty() {
         return err("No geometry to export as STEP.");
     }
-    let items = breps
-        .iter()
-        .map(|i| format!("#{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let ctx_id = b.next;
-    let unc_id = ctx_id + 1;
-    let len_id = ctx_id + 2;
-    let ang_id = ctx_id + 3;
-    let sol_id = ctx_id + 4;
-    b.next += 5;
-    b.lines.push(format!(
-        "#{ctx_id} = ( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#{unc_id})) GLOBAL_UNIT_ASSIGNED_CONTEXT((#{len_id},#{ang_id},#{sol_id})) REPRESENTATION_CONTEXT('','','') );"
-    ));
-    b.lines.push(format!(
-        "#{unc_id} = UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-5),#{len_id},'distance_accuracy_value','');"
-    ));
-    b.lines.push(format!(
-        "#{len_id} = ( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );"
-    ));
-    b.lines.push(format!(
-        "#{ang_id} = ( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) );"
-    ));
-    b.lines.push(format!(
-        "#{sol_id} = ( NAMED_UNIT(*) SI_UNIT($,.STERADIAN.) SOLID_ANGLE_UNIT() );"
-    ));
-    let sr = b.add(format!(
-        "SHAPE_REPRESENTATION('{}',(#{origin},{items}),#{ctx_id})",
-        step_str(title)
-    ));
-    b.add(format!("SHAPE_DEFINITION_REPRESENTATION(#{pds},#{sr})"));
-    b.lines.push("ENDSEC;".into());
-    b.lines.push("END-ISO-10303-21;".into());
-    let text = b.lines.join("\n") + "\n";
-    ctx(fs::write(path, text), "Cannot write STEP file")
+    step_doc_finish(doc, path, title, &breps, "1.E-5")
 }
 
 // --------------------------------------------------------------------------- 3MF
@@ -1043,23 +1066,62 @@ fn export_step_all(
     out_dir: &Path,
     state: &Value,
     parts: &[LoadedPart],
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, bool)> {
     let step_dir = out_dir.join("step");
     ctx(fs::create_dir_all(&step_dir), "Cannot create STEP folder")?;
     let mut files = Vec::new();
+    let mut all_analytic = true;
+    let mut sidecars: Vec<(String, crate::mesh::Shape)> = Vec::new();
     for p in parts {
         let name = part_name(p);
         let target = step_dir.join(format!("{}.step", safe_name(&name, "part")));
-        step_write(&target, &name, &[(name.clone(), p.mesh.clone())])?;
+        let sidecar = crate::brep::sidecar_path(&p.mesh_path);
+        let loaded = if sidecar.is_file() {
+            crate::brep::load_brep(&sidecar).ok()
+        } else {
+            None
+        };
+        match loaded {
+            Some(shape) => {
+                match crate::brep::write_analytic_step(
+                    &target,
+                    &name,
+                    &[(name.clone(), shape.clone())],
+                ) {
+                    Ok(()) => {
+                        sidecars.push((name.clone(), shape));
+                    }
+                    Err(_) => {
+                        all_analytic = false;
+                        step_write(&target, &name, &[(name.clone(), p.mesh.clone())])?;
+                    }
+                }
+            }
+            None => {
+                all_analytic = false;
+                step_write(&target, &name, &[(name.clone(), p.mesh.clone())])?;
+            }
+        }
         files.push(target.to_string_lossy().into_owned());
     }
     let pname = state.get("name").and_then(|v| v.as_str()).unwrap_or("model");
     let all_path = step_dir.join(format!("{}.step", safe_name(pname, "model")));
-    let meshes: Vec<(String, Mesh)> = parts.iter().map(|p| (part_name(p), p.mesh.clone())).collect();
-    step_write(&all_path, pname, &meshes)?;
+    let mut analytic_all = all_analytic && sidecars.len() == parts.len();
+    if analytic_all {
+        if crate::brep::write_analytic_step(&all_path, pname, &sidecars).is_err() {
+            analytic_all = false;
+        }
+    }
+    if !analytic_all {
+        let meshes: Vec<(String, Mesh)> = parts
+            .iter()
+            .map(|p| (part_name(p), p.mesh.clone()))
+            .collect();
+        step_write(&all_path, pname, &meshes)?;
+    }
     files.push(all_path.to_string_lossy().into_owned());
     let _ = root;
-    Ok(files)
+    Ok((files, all_analytic))
 }
 
 pub fn export_all(project: &Path, formats: &str, out: Option<&str>) -> Result<Value> {
@@ -1189,8 +1251,13 @@ pub fn export_all(project: &Path, formats: &str, out: Option<&str>) -> Result<Va
         notes.push("3MF colors follow the 3MF core spec. Print settings are saved in Metadata/claude3d.json and the print.json file, not as slicer-specific settings.".into());
     }
     if has("step") {
-        files.extend(export_step_all(root, &out_dir, &state, &parts)?);
-        notes.push("STEP contains a faceted B-rep mesh (triangles, no analytic surfaces or feature history). Deleted features can leave traces; share STL or 3MF for confidential designs.".into());
+        let (step_files, analytic) = export_step_all(root, &out_dir, &state, &parts)?;
+        files.extend(step_files);
+        if analytic {
+            notes.push("STEP contains analytic planar faces and cylinders from the B-rep sidecar: edit sketches and features in CAD tools. It has no feature history.".into());
+        } else {
+            notes.push("STEP contains a faceted B-rep mesh (triangles, no analytic surfaces or feature history). Deleted features can leave traces; share STL or 3MF for confidential designs.".into());
+        }
     }
     let flat_formats: Vec<String> = wanted
         .iter()

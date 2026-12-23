@@ -94,7 +94,8 @@ Rules:
   `--grid`, `--wireframe`, and `--compare VERSION` (red = old, green = new).
 - On a desktop, a live viewer window opens automatically and re-renders after every
   build, `set` or `restore`. Do not wait for it or try to control it; it does not block
-  commands. Set `CLAUDE3D_NO_VIEWER=1` to turn it off.
+  commands. Keys: `X` section cut, `Z` axis, `[`/`]` offset, `E` explode, `C` compare
+  with the previous version, click to select a part. Set `CLAUDE3D_NO_VIEWER=1` to turn it off.
 - `claude3d measure --thickness` reports size, mass, validity, watertightness and
   wall-thickness percentiles. Look for thin walls (below about 0.8 mm) and invalid solids.
 - Change a named size with `claude3d set width=70 -m "wider"` (or `claude3d build --set width=70`).
@@ -113,6 +114,7 @@ Run the check that matches the real question:
 | Do two parts collide or have a gap? | `claude3d try clearance --a base --b lid` |
 | Does a part slide in without jamming? | `claude3d try insert --part lid --into body --dir +z --distance 30` |
 | Will it bend or break under a load? | `claude3d stress --part arm --load 15N --dir -y` |
+| Does it fit the bed, or have thin walls / overhangs? | `claude3d check --printer bambu-a1-mini --overhang 45` |
 
 Read the saved PNG and the numbers. Say what is an estimate and what was tested.
 If a check fails, change the model (thicker, shorter, lower centre of mass, more
@@ -136,8 +138,9 @@ clearance) and rebuild. Then run the check again.
 1. `claude3d export --format all` (or `stl,3mf,step`, plus `svg,dxf,pdf` for flat parts).
    - `out/stl/` per-part STL and combined STL.
    - `out/3mf/<name>.3mf` with colors and a bed layout (check bed fit warnings).
-   - `out/step/` STEP files are faceted mesh B-rep with names and colors (no analytic
-     surfaces, no feature history); do not promise exact CAD surfaces or privacy.
+   - `out/step/` STEP files use analytic planar faces and cylinders when the B-rep
+     sidecar rebuilds cleanly (editable sketches in CAD tools), with a faceted mesh
+     fallback; names and colors are included, but there is no feature history.
    - `out/templates/` 1:1 SVG/DXF outlines and A4 PDF templates for flat XY parts
      (laser, wood, cardboard). Print at 100% and check the 50 mm bar.
    - `out/print.json` material, printer, settings and estimate.
@@ -167,6 +170,7 @@ claude3d measure [--thickness] [--samples N]
 claude3d render [--views iso,front,right,top] [--section z=12] [--explode 1] [--compare N]
 claude3d viewer [--view iso|front|right|top] [--wireframe] [--grid]
 claude3d try tip|clearance|insert [options]
+claude3d check [--printer NAME] [--overhang 45] [--part NAME]
 claude3d stress --part NAME --load 20N [--dir -x] [--axis z] [--fix min] [--sustained]
 claude3d export [--format all|stl,3mf,step,svg,dxf,pdf] [--out DIR]
 claude3d restore N
@@ -184,7 +188,7 @@ Run `claude3d <command> --help` for details.
 When the claude3d MCP server is connected, the tools are `claude3d_init`,
 `claude3d_template`, `claude3d_build`, `claude3d_set`, `claude3d_measure`,
 `claude3d_render`, `claude3d_try`, `claude3d_stress`, `claude3d_export`,
-`claude3d_versions`, `claude3d_restore`, `claude3d_plan`, `claude3d_meta`, `claude3d_info`.
+`claude3d_check`, `claude3d_versions`, `claude3d_restore`, `claude3d_plan`, `claude3d_meta`, `claude3d_info`.
 Each takes an optional `project` folder; by default they use the server's working folder
 or the nearest parent with `build.json`. Tool results include file paths under `out/`.
 A live viewer window opens automatically on a desktop and re-renders after every build.
@@ -197,7 +201,8 @@ A live viewer window opens automatically on a desktop and re-renders after every
 - If you did not open a render, do not claim you looked at the part.
 - If a tool fails, report the error and the fix you tried.
 - 3MF print settings are hints in `Metadata/claude3d.json` and `print.json`; they are not
-  slicer-specific project settings. STEP files are faceted mesh B-rep, not analytic CAD.
+  slicer-specific project settings. STEP files use analytic faces when available and a
+  faceted mesh fallback otherwise; they carry no feature history.
 
 ## Troubleshooting
 

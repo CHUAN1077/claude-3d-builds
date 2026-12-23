@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_PROTOCOL: &str = "2025-06-18";
 pub const VERSION: &str = "2.0.0";
-pub const SERVER_INSTRUCTIONS: &str = "claude3d recreates the Claude 3D Builds workflow for any agent. Use claude3d_init to start a project, write or edit model.rhai with Rhai (params map, optional colors map, fn build(p) returning named solids), claude3d_build to create a version, claude3d_render and claude3d_measure to inspect it, claude3d_try / claude3d_stress to test it, and claude3d_export / claude3d_plan to build it. A live viewer window opens automatically on the desktop and re-renders after every build. All dimensions are millimeters.";
+pub const SERVER_INSTRUCTIONS: &str = "claude3d recreates the Claude 3D Builds workflow for any agent. Use claude3d_init to start a project, write or edit model.rhai with Rhai (params map, optional colors map, fn build(p) returning named solids), claude3d_build to create a version, claude3d_render, claude3d_measure and claude3d_check to inspect it, claude3d_try / claude3d_stress to test it, and claude3d_export / claude3d_plan to build it. Rhai helpers screw_hole, screw_boss, heat_set_insert and snap_hook make fasteners and snap fits. A live viewer window opens automatically on the desktop and re-renders after every build. All dimensions are millimeters.";
 
 fn schema(props: Value, required: &[&str]) -> Value {
     json!({
@@ -89,6 +89,16 @@ pub fn tools() -> Vec<Value> {
             ]), &[])),
         ]),
         obj(vec![
+            ("name", json!("claude3d_check")),
+            ("description", json!("Check printability against a printer profile: bed fit (with 90 degree XY rotation), overhang area, and thin walls. Use this before export.")),
+            ("inputSchema", schema(obj(vec![
+                ("project", project_opt()),
+                ("printer", obj(vec![("type", json!("string")), ("description", json!("Printer profile name; defaults to the project printer."))])),
+                ("overhang", obj(vec![("type", json!("number")), ("description", json!("Overhang limit in degrees, default 45."))])),
+                ("part", obj(vec![("type", json!("string")), ("description", json!("Check only this part."))])),
+            ]), &[])),
+        ]),
+        obj(vec![
             ("name", json!("claude3d_render")),
             ("description", json!("Render shaded preview PNGs (iso, front, right, top). Supports section cuts, exploded views, wireframe, grid and version compare. Look at the PNG when your agent can view images.")),
             ("inputSchema", schema(obj(vec![
@@ -145,7 +155,7 @@ pub fn tools() -> Vec<Value> {
         ]),
         obj(vec![
             ("name", json!("claude3d_export")),
-            ("description", json!("Export the current version: stl, 3mf (colors + bed layout), step (faceted B-rep mesh, no history), and for flat parts svg/dxf/pdf cutting templates. Use 'all' for every format.")),
+            ("description", json!("Export the current version: stl, 3mf (colors + bed layout), step (analytic planar faces and cylinders from the B-rep sidecar; falls back to a faceted mesh), and for flat parts svg/dxf/pdf cutting templates. Use 'all' for every format.")),
             ("inputSchema", schema(obj(vec![
                 ("project", project_opt()),
                 ("formats", obj(vec![("type", json!("string")), ("description", json!("Comma list of stl,3mf,step,svg,dxf,pdf or all. Default stl,3mf,step."))])),
@@ -291,6 +301,16 @@ fn tool_call(name: &str, args: &Map<String, Value>) -> Result<Value> {
             arg_bool(args, "thickness", false),
             arg_usize(args, "samples", 1200),
         ),
+        "claude3d_check" => {
+            let printer = arg_str(args, "printer");
+            let part = arg_str(args, "part");
+            actions::action_check(
+                &project,
+                printer.as_deref(),
+                arg_f64(args, "overhang", 45.0),
+                part.as_deref(),
+            )
+        }
         "claude3d_render" => {
             let views = arg_str(args, "views");
             let section = arg_str(args, "section");

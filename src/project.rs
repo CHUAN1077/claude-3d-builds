@@ -3,6 +3,7 @@
 use crate::materials::{
     default_print, resolve_material, resolve_printer, Material,
 };
+use crate::brep::{save_brep, sidecar_path};
 use crate::mesh::{read_stl, write_stl, Mesh};
 use crate::model::{evaluate_model, model_defaults as model_defaults_impl};
 use crate::templates::get_template;
@@ -417,7 +418,7 @@ pub fn build_project(
     )?;
     write_json(&vdir.join("params.json"), &evaluation.params)?;
 
-    for info in parts_summary.iter_mut() {
+    for (idx, info) in parts_summary.iter_mut().enumerate() {
         let key = info
             .get("name")
             .and_then(|v| v.as_str())
@@ -429,12 +430,12 @@ pub fn build_project(
             write_stl(&stl_path, mesh),
             &format!("STL export failed for {}", stl_path.display()),
         )?;
-        let reloaded = read_stl(&stl_path)
-            .map_err(|e| ProjectError(format!("STL export failed for {}: {e}", stl_path.display())))?;
+        let sidecar = sidecar_path(&stl_path);
+        save_brep(&sidecar, &evaluation.parts[idx].shape)?;
         let obj = info.as_object_mut().unwrap();
         obj.insert("file".into(), Value::String(format!("parts/{key}.stl")));
-        obj.insert("triangles".into(), Value::from(reloaded.faces.len() as i64));
-        obj.insert("watertight".into(), Value::Bool(reloaded.watertight()));
+        obj.insert("triangles".into(), Value::from(mesh.faces.len() as i64));
+        obj.insert("watertight".into(), Value::Bool(mesh.watertight()));
     }
 
     let sum_f = |key: &str| -> f64 {

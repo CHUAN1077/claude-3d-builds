@@ -1,8 +1,9 @@
 //! Rhai model engine: run model.rhai, expose the geometry API, normalize parts.
 
 use crate::mesh::{
-    box_shape, cylinder_shape, extrude_polygon_shape, extrude_xz_shape, rounded_rect_extrude_shape,
-    sphere_shape, Shape, V3,
+    box_shape, cylinder_segments, cylinder_shape, extrude_polygon_shape, extrude_xz_shape,
+    rounded_rect_extrude_shape, screw_boss_shape, screw_clearance_diameter as clearance_diameter,
+    snap_hook_shape, sphere_shape, Shape, V3,
 };
 use crate::util::{err, palette_color, safe_name, Result};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, Position, Scope};
@@ -113,6 +114,136 @@ fn build_engine() -> Engine {
     engine.register_fn("union", |a: Shape, b: Shape| -> Shape { a.union(&b) });
     engine.register_fn("cut", |a: Shape, b: Shape| -> Shape { a.subtract(&b) });
     engine.register_fn("intersect", |a: Shape, b: Shape| -> Shape { a.intersect(&b) });
+    engine.register_fn("screw_clearance_diameter", |nominal: Dynamic| -> std::result::Result<f64, Box<EvalAltResult>> {
+        let n = dyn_f64(&nominal)?;
+        if n <= 0.0 {
+            return Err(rerr("screw_clearance_diameter needs a positive nominal diameter."));
+        }
+        Ok(clearance_diameter(n))
+    });
+    let cut_hole = |part: Shape,
+                    x: f64,
+                    y: f64,
+                    diameter: f64,
+                    depth: f64|
+     -> std::result::Result<Shape, Box<EvalAltResult>> {
+        if !diameter.is_finite() || diameter <= 0.0 {
+            return Err(rerr("Hole diameter must be positive."));
+        }
+        if !depth.is_finite() || depth < 0.0 {
+            return Err(rerr("Hole depth must be 0 (through) or positive."));
+        }
+        if !x.is_finite() || !y.is_finite() {
+            return Err(rerr("Hole position must be finite."));
+        }
+        let (mn, mx) = part.mesh().bounds();
+        let span = mx.z - mn.z;
+        if !span.is_finite() || span <= 1e-6 {
+            return Err(rerr("Part has no height for a vertical hole."));
+        }
+        let (h, cz) = if depth == 0.0 {
+            (span + 2.0, (mn.z + mx.z) / 2.0)
+        } else {
+            if depth > span + 1e-6 {
+                return Err(rerr("Hole depth is deeper than the part."));
+            }
+            (depth + 1.0, mx.z - depth / 2.0 + 0.5)
+        };
+        let cutter = cylinder_segments(diameter / 2.0, h, 48).translate(V3::new(x, y, cz));
+        Ok(part.subtract(&cutter))
+    };
+    engine.register_fn(
+        "screw_hole",
+        move |part: Shape, x: Dynamic, y: Dynamic, diameter: Dynamic, depth: Dynamic| {
+            cut_hole(
+                part,
+                dyn_f64(&x)?,
+                dyn_f64(&y)?,
+                dyn_f64(&diameter)?,
+                dyn_f64(&depth)?,
+            )
+        },
+    );
+    engine.register_fn(
+        "heat_set_insert",
+        move |part: Shape, x: Dynamic, y: Dynamic, diameter: Dynamic, depth: Dynamic| {
+            let d = dyn_f64(&depth)?;
+            if d <= 0.0 {
+                return Err(rerr("heat_set_insert needs a positive depth."));
+            }
+            cut_hole(part, dyn_f64(&x)?, dyn_f64(&y)?, dyn_f64(&diameter)?, d)
+        },
+    );
+    let make_boss = |outer: f64, bore: f64, height: f64| -> std::result::Result<Shape, Box<EvalAltResult>> {
+        if !outer.is_finite() || !bore.is_finite() || !height.is_finite() {
+            return Err(rerr("screw_boss dimensions must be finite."));
+        }
+        if outer <= 0.0 || height <= 0.0 {
+            return Err(rerr("screw_boss outer diameter and height must be positive."));
+        }
+        if bore < 0.0 || bore >= outer {
+            return Err(rerr("screw_boss bore must be >= 0 and smaller than the outer diameter."));
+        }
+        Ok(screw_boss_shape(outer, bore, height))
+    };
+    engine.register_fn(
+        "screw_boss",
+        move |outer: Dynamic, bore: Dynamic, height: Dynamic| -> std::result::Result<Shape, Box<EvalAltResult>> {
+            make_boss(dyn_f64(&outer)?, dyn_f64(&bore)?, dyn_f64(&height)?)
+        },
+    );
+    engine.register_fn(
+        "screw_boss",
+        move |part: Shape,
+         x: Dynamic,
+         y: Dynamic,
+         outer: Dynamic,
+         bore: Dynamic,
+         height: Dynamic|
+         -> std::result::Result<Shape, Box<EvalAltResult>> {
+            let boss = make_boss(dyn_f64(&outer)?, dyn_f64(&bore)?, dyn_f64(&height)?)?
+                .translate(V3::new(dyn_f64(&x)?, dyn_f64(&y)?, 0.0));
+            Ok(part.union(&boss))
+        },
+    );
+    let make_hook = |length: f64,
+                     width: f64,
+                     thickness: f64,
+                     tooth: f64|
+     -> std::result::Result<Shape, Box<EvalAltResult>> {
+        if !length.is_finite() || !width.is_finite() || !thickness.is_finite() || !tooth.is_finite() {
+            return Err(rerr("snap_hook dimensions must be finite."));
+        }
+        if length <= 0.0 || width <= 0.0 || thickness <= 0.0 {
+            return Err(rerr("snap_hook length, width and thickness must be positive."));
+        }
+        if tooth < 0.0 {
+            return Err(rerr("snap_hook tooth height must be >= 0."));
+        }
+        Ok(snap_hook_shape(length, width, thickness, tooth))
+    };
+    engine.register_fn(
+        "snap_hook",
+        move |length: Dynamic, width: Dynamic, thickness: Dynamic, tooth: Dynamic| {
+            make_hook(
+                dyn_f64(&length)?,
+                dyn_f64(&width)?,
+                dyn_f64(&thickness)?,
+                dyn_f64(&tooth)?,
+            )
+        },
+    );
+    engine.register_fn(
+        "snap_fit",
+        move |length: Dynamic, width: Dynamic, thickness: Dynamic, tooth: Dynamic| {
+            make_hook(
+                dyn_f64(&length)?,
+                dyn_f64(&width)?,
+                dyn_f64(&thickness)?,
+                dyn_f64(&tooth)?,
+            )
+        },
+    );
     engine.register_fn("+", |a: Shape, b: Shape| -> Shape { a.union(&b) });
     engine.register_fn("-", |a: Shape, b: Shape| -> Shape { a.subtract(&b) });
     engine.register_fn("*", |a: Shape, b: Shape| -> Shape { a.intersect(&b) });

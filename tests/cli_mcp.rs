@@ -179,6 +179,7 @@ fn mcp_stdio_flow() {
         req(12, "tools/call", serde_json::json!({"name": "claude3d_template", "arguments": {"kind": "hook"}})),
         req(13, "tools/call", serde_json::json!({"name": "claude3d_init", "arguments": {"project": rs}})),
         req(14, "tools/call", serde_json::json!({"name": "claude3d_render", "arguments": {"project": es, "views": "iso"}})),
+        req(15, "tools/call", serde_json::json!({"name": "claude3d_check", "arguments": {"project": rs, "printer": "generic"}})),
     ];
     let resps = mcp(&empty, &lines);
     eprintln!("mcp responses: {}", resps.len());
@@ -192,8 +193,8 @@ fn mcp_stdio_flow() {
 
     let tools = by_id(2);
     let names: Vec<String> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-    assert_eq!(names.len(), 14, "{names:?}");
-    for want in ["claude3d_init", "claude3d_build", "claude3d_set", "claude3d_measure", "claude3d_render", "claude3d_try", "claude3d_stress", "claude3d_export", "claude3d_versions", "claude3d_restore", "claude3d_plan", "claude3d_meta", "claude3d_info", "claude3d_template"] {
+    assert_eq!(names.len(), 15, "{names:?}");
+    for want in ["claude3d_init", "claude3d_build", "claude3d_set", "claude3d_measure", "claude3d_check", "claude3d_render", "claude3d_try", "claude3d_stress", "claude3d_export", "claude3d_versions", "claude3d_restore", "claude3d_plan", "claude3d_meta", "claude3d_info", "claude3d_template"] {
         assert!(names.iter().any(|n| n == want), "missing tool {want}");
     }
     let init_tool = by_id(3);
@@ -234,6 +235,10 @@ fn mcp_stdio_flow() {
     let nr = by_id(14);
     let err_text = if nr["result"]["isError"] == true { tool_text(nr) } else { nr["error"].to_string() };
     assert!(err_text.contains("No build.json"), "{err_text}");
+    let ck = by_id(15);
+    let ckj: Value = serde_json::from_str(&tool_text(ck)).unwrap();
+    assert!(ckj["verdict"] == "ok" || ckj["verdict"] == "warnings", "{ckj}");
+    assert_eq!(ckj["version"], 1);
     // Every tool call succeeds when the project is passed explicitly.
-    assert_eq!(resps.len(), 15, "expected 15 responses (14 requests + parse error)");
+    assert_eq!(resps.len(), 16, "expected 16 responses (15 requests + parse error)");
 }

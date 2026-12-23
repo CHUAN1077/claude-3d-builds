@@ -97,6 +97,16 @@ pub fn action_measure(
     Ok(with_viewer(project, res))
 }
 
+pub fn action_check(
+    project: &Path,
+    printer: Option<&str>,
+    overhang: f64,
+    part: Option<&str>,
+) -> Result<Value> {
+    let res = crate::printcheck::check_project(project, printer, overhang, part)?;
+    Ok(with_viewer(project, res))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn action_render(
     project: &Path,
