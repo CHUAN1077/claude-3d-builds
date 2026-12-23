@@ -34,20 +34,25 @@ reimplementation from public documentation and observable product behavior.
 The public description defines **behavior**, not implementation. Each row is an
 inference from that behavior and the matching piece of this repository.
 
+This version is a native Rust rewrite. An earlier Python prototype used build123d
+and OpenCASCADE; the Rust port replaces it with its own mesh CSG kernel and an
+embedded Rhai script engine, so the tool is one static binary with no Python
+runtime and no CAD library install.
+
 | Observed capability | Inference | Implementation |
 |---|---|---|
-| The part is defined by code that runs in a sandbox | A text-to-CAD loop: the agent writes parametric code, executes it with a geometry kernel, and inspects the result | `model.py` contract (`PARAMS`, `COLORS`, `build(p)`) executed with build123d/OCCT in `src/claude3d/project.py` |
-| Iteration changes the part over time | Each meaningful change is saved, so the user can compare and go back | `versions/vN/` snapshots (`model.py`, `params.json`, `meta.json`, `parts/*.stl`); `versions`, `restore`, `--compare` renders |
-| Named size changes are cheap | Dimensions live in a parameter block, not hard-coded constants | `PARAMS` + `claude3d set key=value` stores overrides in `build.json` and rebuilds |
-| Interactive 3D preview in the app | The agent needs pictures it can inspect without a GUI | Software z-buffer rasterizer (numpy + Pillow) in `src/claude3d/render.py`: iso/front/right/top sheets, section cuts, exploded views, wireframe, version overlay, stress heat map, try-it scene with grid and arrow |
-| Stress test: heat map, MPa scale, safety factor, deflection, estimated failure load | A linear structural model on the solid plus a color map on the surface | `src/claude3d/stress.py`: cross-sections along the beam axis → area, centroid, second moment `I`, extreme fibre `c`; `σ(s) = M(s)·c/I`; `δ = ∫ M(L−s)/(EI) ds`; safety factor against material strength (creep factor for sustained loads); per-slice utilization mapped to the faces in `render_stress` |
-| Material-aware results | Material strength, modulus, density, creep are inputs | `src/claude3d/materials.py`: PLA, PLA-CF, PETG, PETG-CF, ABS, ASA, TPU, Nylon, Nylon-CF, Resin, Plywood, Wood, MDF, Acrylic, Cardboard, Aluminum, Steel |
-| Try-it stability and fit checks | Simple rigid-body statics and collision checks | `src/claude3d/physics.py`: tipping/sliding (`F_tip = W·r/h`, `F_slide = μW`, support convex hull, centre of mass), clearance (boolean overlap + sampled distance), slide-in (stepwise collision along a path) |
-| Build guidance for 3D printing | Printer limits, walls, infill, supports, orientation, rough time and material | Printer profiles, print settings in `build.json`, shell+infill estimate in `materials.estimate_print` |
-| Build guidance for sheet materials | Flat parts need 1:1 outlines and templates | `src/claude3d/export.py`: union of horizontal faces → shapely outline → shelf-packed SVG, DXF (LINE entities) and A4 PDF with a 50 mm check bar |
-| STL, 3MF, STEP exports | Standard formats with different trade-offs | STL from build123d tessellation; hand-written 3MF core-spec package with colors, bed layout and metadata; STEP via OCCT with names and colors |
-| Works as an artifact alongside chat | File-based state that tools can read and write | `build.json`, `model.py`, `versions/`, `out/`, `BUILD.md` |
-| Usable inside Claude and by other agents | The workflow should not depend on one host | `SKILL.md` (Agent Skills), stdio MCP server (`claude3d mcp`), CLI (`claude3d`), Python library |
+| The part is defined by code that runs in a sandbox | A text-to-CAD loop: the agent writes parametric code, executes it with a geometry kernel, and inspects the result | `model.rhai` contract (`let params`, `let colors`, `fn build(p)`) evaluated by embedded Rhai in `src/model.rs`, with a pure-Rust mesh CSG kernel in `src/mesh.rs` (box, cylinder, sphere, cone, rounded plate, extruded polygons, union/cut/intersect) |
+| Iteration changes the part over time | Each meaningful change is saved, so the user can compare and go back | `versions/vN/` snapshots (`model.rhai`, `params.json`, `meta.json`, `parts/*.stl`); `versions`, `restore`, `--compare` renders |
+| Named size changes are cheap | Dimensions live in a parameter block, not hard-coded constants | `params` map + `claude3d set key=value` stores overrides in `build.json` and rebuilds |
+| Interactive 3D preview in the app | The agent needs pictures it can inspect without a GUI | Software z-buffer rasterizer in `src/render.rs` (pure Rust, `png` output): iso/front/right/top sheets, section cuts, exploded views, wireframe, version overlay, stress heat map, try-it scene with grid and arrow; live desktop viewer in `src/viewer.rs` (`minifb`) |
+| Stress test: heat map, MPa scale, safety factor, deflection, estimated failure load | A linear structural model on the solid plus a color map on the surface | `src/stress.rs`: cross-sections along the beam axis → area, centroid, second moment `I`, extreme fibre `c`; `σ(s) = M(s)·c/I`; `δ = ∫ M(L−s)/(EI) ds`; safety factor against material strength (creep factor for sustained loads); per-slice utilization mapped to the faces in `render_stress` |
+| Material-aware results | Material strength, modulus, density, creep are inputs | `src/materials.rs`: PLA, PLA-CF, PETG, PETG-CF, ABS, ASA, TPU, Nylon, Nylon-CF, Resin, Plywood, Wood, MDF, Acrylic, Cardboard, Aluminum, Steel |
+| Try-it stability and fit checks | Simple rigid-body statics and collision checks | `src/physics.rs`: tipping/sliding (`F_tip = W·r/h`, `F_slide = μW`, support convex hull, centre of mass), clearance (sampled surface distance), slide-in (stepwise collision along a path) |
+| Build guidance for 3D printing | Printer limits, walls, infill, supports, orientation, rough time and material | Printer profiles, print settings in `build.json`, shell+infill estimate in `materials::estimate_print` |
+| Build guidance for sheet materials | Flat parts need 1:1 outlines and templates | `src/export.rs`: boundary loops from flat faces → 1:1 SVG paths, DXF (LINE entities) and A4 PDF with a 50 mm check bar |
+| STL, 3MF, STEP exports | Standard formats with different trade-offs | STL from the mesh kernel; hand-written 3MF core-spec package with colors, bed layout and metadata; STEP written as a faceted mesh B-rep (no analytic surfaces, no feature history), with names and colors |
+| Works as an artifact alongside chat | File-based state that tools can read and write | `build.json`, `model.rhai`, `versions/`, `out/`, `BUILD.md` |
+| Usable inside Claude and by other agents | The workflow should not depend on one host | `SKILL.md` (Agent Skills), stdio MCP server (`claude3d mcp`), CLI (`claude3d`), Rust library crate `claude3d` |
 
 ## 4. Notes on the stress model
 
@@ -75,12 +80,12 @@ screening estimate, not a verified result and not FEA.
 
 | Capability | Claude 3D Builds (public description) | This plugin |
 |---|---|---|
-| Parametric design by code | Yes, code runs in Claude's cloud | Yes, code runs locally with build123d/OCCT |
+| Parametric design by code | Yes, code runs in Claude's cloud | Yes, Rhai (`model.rhai`) runs locally in the embedded engine |
 | Conversational iteration | Yes | Yes, by the host agent; each build makes a version |
 | Interactive 3D preview | Yes, in the artifact | Live desktop window (`claude3d viewer`) that orbits, zooms, switches views and refreshes after every build; plus static multi-view PNGs, sections, exploded views and compare for the agent |
 | Stress heat map + MPa + safety factor + deflection + failure load | Yes | Yes, beam-theory estimate, labeled unverified |
 | Stability / fit checks | Described as part of Try it | Tipping/sliding, clearance, slide-in checks |
-| STL / 3MF / STEP | Yes | Yes (3MF includes colors, bed layout, print metadata; STEP includes names and colors) |
+| STL / 3MF / STEP | Yes | Yes (3MF includes colors, bed layout, print metadata; STEP is a faceted mesh B-rep with names and colors, not analytic surfaces) |
 | Print plan | Yes | Print settings, rough mass/filament/time estimate, `BUILD.md` |
 | Sheet templates (laser, cardboard, wood) | Yes | 1:1 SVG/DXF outlines, A4 PDF templates with 50 mm check bar |
 | Solver quality | Undisclosed; vendor-reported bench scores | Not benchmarked; beam theory only |

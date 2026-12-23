@@ -3,40 +3,42 @@
 **Design it. Try it. Build it.**
 
 A clean-room, agent-agnostic reimplementation of the Claude 3D Builds workflow.
-It gives any coding agent a full 3D design loop: parametric CAD written as code,
+It gives any coding agent a full 3D design loop: parametric CAD written in Rhai,
 rendered previews it can look at, physics and stress estimates, version history,
 and STL / 3MF / STEP and cutting-template exports.
 
+This is the native **Rust 2.0** version. It builds to one binary with no Python
+runtime and no CAD library install.
+
 > Not affiliated with, endorsed by, or connected to Anthropic. "Claude" is a
 > trademark of Anthropic. This project only reimplements the published workflow
-> in the open, using open-source geometry tools. See
+> in the open, using its own geometry code. See
 > [docs/REVERSE-ENGINEERING.md](docs/REVERSE-ENGINEERING.md).
 
 ## What you get
 
 | Stage | What the agent can do |
 |---|---|
-| **Design it** | Start a project with a process, material and printer profile. Write `model.py` with [build123d](https://build123d.readthedocs.io/): named `PARAMS`, `COLORS`, `build(p)` returning solids. Change sizes by name; every build is a new version. |
+| **Design it** | Start a project with a process, material and printer profile. Write `model.rhai` with an embedded [Rhai](https://rhai.rs) script: `params`, `colors`, and `fn build(p)` returning solids. Change sizes by name; every build is a new version. |
 | **Try it** | Render sheets (iso, front, right, top, section cuts, exploded views, version compare, wireframe). Measure size, volume, mass, validity, watertightness, wall thickness. Tipping / sliding, clearance / overlap, and slide-in jam checks. Beam-theory stress with heat map, deflection, safety factor and failure load. |
-| **Build it** | STL (per part + combined), 3MF (colors, bed layout, print metadata), STEP (exact B-rep), 1:1 SVG/DXF outlines and A4 PDF templates for flat parts, rough print estimate, `BUILD.md` with shopping list, steps and check results. |
+| **Build it** | STL (per part + combined), 3MF (colors, bed layout, print metadata), STEP (faceted mesh B-rep with names and colors), 1:1 SVG/DXF outlines and A4 PDF templates for flat parts, rough print estimate, `BUILD.md` with shopping list, steps and check results. |
 | **Live viewer** | A viewer window opens automatically while you work and re-renders after every build, parameter change, restore or render. Drag to rotate, scroll to zoom, switch standard views, toggle grid and wireframe. |
 
 It ships in four forms at once:
 
 1. **A skill** (`SKILL.md`, Agent Skills format) that teaches an agent the workflow. Works in Claude Code, Codex, Cursor, Gemini CLI, OpenCode, and any agent that reads skill files.
-2. **An MCP server** (`claude3d mcp`) with 14 tools over stdio JSON-RPC — no extra dependencies.
+2. **An MCP server** (`claude3d mcp`) with 14 tools over stdio JSON-RPC.
 3. **A CLI** (`claude3d init|build|set|render|measure|try|stress|export|plan|...`).
-4. **A Python library** (`claude3d.actions`, `claude3d.project`, ...).
+4. **A Rust library** (crate `claude3d`: `actions`, `project`, `render`, `physics`, `stress`, `export`, `viewer`, ...).
 
 ## Quick start
 
-Requires Python 3.11+ (tested on 3.12).
+Requires Rust 1.85+ (tested with rustc 1.100.1).
 
 ```bash
-git clone https://github.com/firebear732-lang/claude-3d-builds && cd claude-3d-builds
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e .
-export PATH="$PWD/.venv/bin:$PATH"
+git clone git@github.com:firebear732-lang/claude-3d-builds.git && cd claude-3d-builds
+cargo build --release
+export PATH="$PWD/target/release:$PATH"
 ```
 
 Then build the included example (a clamp-style headphone hook):
@@ -63,7 +65,7 @@ On a desktop machine, the tool opens a viewer window automatically the first tim
 - Close the window at any time. The next tool call opens it again.
 - `claude3d viewer` opens it by hand (`--view front`, `--wireframe`, `--grid`).
 - Headless machines skip it automatically. Set `CLAUDE3D_NO_VIEWER=1` to turn it off everywhere.
-- If you edit `model.py` without building, the window shows a hint until the next `claude3d build`.
+- If you edit `model.rhai` without building, the window shows a hint until the next `claude3d build`.
 
 ## Examples
 
@@ -91,6 +93,8 @@ claude3d export --format all
 ```
 
 The plugin loads the skill and starts the MCP server through `bin/claude3d-mcp`.
+That launcher uses an installed `claude3d`, a local `target/release/claude3d`, a
+local debug build, or `cargo run` from the repository.
 
 ### Any Agent Skills agent (Codex, Cursor, Gemini CLI, OpenCode, ...)
 
@@ -99,8 +103,8 @@ npx skills add firebear732-lang/claude-3d-builds --skill claude-3d-builds
 ```
 
 Or copy `skills/claude-3d-builds/` into your agent's skills folder, or simply point
-the agent at `SKILL.md`. The CLI must be installed (`uv tool install "git+https://github.com/firebear732-lang/claude-3d-builds"`
-or `pip install .` from a clone).
+the agent at `SKILL.md`. The CLI must be installed (`cargo install --path .` from a clone,
+or put the release binary on PATH).
 
 ### Any MCP agent
 
@@ -117,38 +121,29 @@ Add this to your MCP config (Claude Desktop, Cursor, Windsurf, Codex, ...):
 }
 ```
 
-If the CLI is not on PATH, use `uvx --from "git+https://github.com/firebear732-lang/claude-3d-builds" claude3d mcp`.
+If the CLI is not on PATH, use the full path to the release binary.
 If the MCP server is launched from the folder of your project, tools use it by default;
 otherwise pass `project` (or set the working directory there).
-
-### Python
-
-```python
-from claude3d import actions
-actions.action_init("my-build", "Bracket", template="minimal")
-actions.action_build("my-build", "first version")
-actions.action_render("my-build")
-```
 
 ## CLI reference
 
 | Command | Purpose |
 |---|---|
-| `init NAME` | Create `build.json` + starter `model.py` (`--template minimal\|hook\|stand\|empty`, `--process`, `--material`, `--printer`, `--bed X Y Z`, `--nozzle`). |
-| `build` | Run `model.py`, check solids, snapshot `versions/vN/`, export part STLs, update state. `--set key=value`, `-m "note"`. |
-| `set key=value ...` | Change named `PARAMS` values and rebuild as a new version. |
+| `init NAME` | Create `build.json` + starter `model.rhai` (`--template minimal\|hook\|stand\|empty`, `--process`, `--material`, `--printer`, `--bed X Y Z`, `--nozzle`, `--force`). |
+| `build` | Run `model.rhai`, check solids, snapshot `versions/vN/`, export part STLs, update state. `--set key=value`, `-m "note"`. |
+| `set key=value ...` | Change named `params` values and rebuild as a new version. |
 | `params`, `parts`, `info`, `versions` | Inspect the project and saved versions. |
 | `measure` | Size, volume, mass, validity, watertightness, `--thickness` wall estimate. |
-| `render` | Multi-view PNG sheet. `--views`, `--section z=12`, `--explode 1`, `--grid`, `--wireframe`, `--compare N`, `--out FILE`. |
+| `render` | Multi-view PNG sheet. `--views`, `--section z=12`, `--explode 1`, `--grid`, `--wireframe`, `--compare N`, `--width`, `--height`, `--out FILE`. |
 | `try tip` | Static tipping / sliding: `--dir +x`, `--height MM`, `--loads 0.35kg,0.45kg`, `--friction 0.4`. |
-| `try clearance` | Gap or boolean overlap between two parts: `--a base --b lid`. |
+| `try clearance` | Gap or overlap between two parts: `--a base --b lid`. |
 | `try insert` | Slide one part along a path: `--part lid --into body --dir +z --distance 30`. |
 | `stress` | Beam-theory estimate: `--part body --load 20N --dir -x [--axis z] [--fix min\|max] [--sustained] [--material PETG]`. |
 | `export` | `--format stl,3mf,step,svg,dxf,pdf` (or `all`), `--out DIR`. |
 | `plan` | Write `BUILD.md` (parts, print plan, shopping list, steps, checks, limits). |
 | `viewer` | Open the live model window. It refreshes on every build. `--view iso\|front\|right\|top`, `--wireframe`, `--grid`. |
 | `meta` | Set `steps`, `shopping_list`, `notes`, `print`, `description`, `material`, `process`, `printer`, `colors`, `material_properties`. |
-| `restore N` | Restore an older version's `model.py` and overrides, rebuilt as a new version. |
+| `restore N` | Restore an older version's `model.rhai` and overrides, rebuilt as a new version. |
 | `catalog` | List materials, printers, processes and templates. |
 | `template` | Print a starter model. |
 | `mcp` | Run the stdio MCP server. |
@@ -157,29 +152,37 @@ Global options on most commands: `-C DIR` (project folder), `--json` (machine-re
 
 ## The model file
 
-```python
-from build123d import *
+```rhai
+let params = #{
+    length: 90.0,
+    width: 24.0,
+    thick: 6.0,
+};
+let colors = #{ body: "#4f8ef7" };
 
-PARAMS = {"length": 90.0, "width": 24.0, "thick": 6.0}
-COLORS = {"body": "#4f8ef7"}
-
-def build(p):
-    body = Box(p["length"], p["width"], p["thick"])
-    return {"body": body}
+fn build(p) {
+    let body = box(p.length, p.width, p.thick);
+    return #{ body: body };
+}
 ```
 
-- `build(p)` returns a build123d `Shape` (named `part`) or a dict `{name: Shape}`.
-- Dict values may be `{"shape": solid, "color": "#rrggbb"}`.
-- Parts are checked for positive volume, valid B-rep, and watertight mesh.
-- `PARAMS` keys are the public API of the model: agents change them with `set`, and
+- `build(p)` returns a `Shape` (named `part`) or a map `#{name: Shape}`.
+- Map values may be `#{ shape: solid, color: "#rrggbb" }`.
+- Shapes come from `box`, `cylinder`, `sphere`, `cone`, `rounded_rect_extrude`,
+  `extrude_polygon`, `extrude_xz`, `translate`, and `+` (union), `-` (cut),
+  `*` (intersect).
+- Parts are checked for positive volume and a watertight mesh.
+- `params` keys are the public API of the model: agents change them with `set`, and
   every snapshot saves `params.json`.
+- Old projects with `model.py` get a clear migration error; rewrite the model as
+  `model.rhai`.
 
 ## Checks: how they work and what they do not do
 
 | Check | Model | Good for | Not for |
 |---|---|---|---|
 | `try tip` | Rigid-body statics: support convex hull of bottom contact points, centre of mass from mesh volume, `F_tip = W·r/h`, `F_slide = μW`, tipping angle. | "Does my lamp tip when pushed at screen height?" | Dynamic impacts, soft feet, sloped floors. |
-| `try clearance` | Boolean intersection volume (manifold3d) + sampled minimum distance (trimesh). | Gaps, overlaps, fit checks between printed parts. | Print tolerance is not included; add 0.2–0.4 mm per side. |
+| `try clearance` | Overlap volume plus sampled minimum surface distance. | Gaps, overlaps, fit checks between printed parts. | Print tolerance is not included; add 0.2–0.4 mm per side. |
 | `try insert` | Moves the part in steps along a straight path and reports the first colliding step. | "Does the lid slide on without hitting a rib?" | Rotation, flexible snap fits, assembly sequence. |
 | `stress` | Cantilever beam theory on cross-sections cut along the beam axis: area, centroid, second moment `I`, extreme fibre `c`; `σ = M·c/I`, `δ = ∫M(L−s)/(EI) ds`; safety factor against material strength (with creep factor for sustained loads). | First-order "is this arm in the right ballpark?" check with a heat map. | Stress concentrations, shear, buckling, layer adhesion, fatigue, joints, nonlinear or multi-part loads. **Not FEA, not verified.** |
 
@@ -196,7 +199,7 @@ generic grades, not specific filament or resin brands. Override them per project
 |---|---|---|
 | STL | `out/stl/<part>.stl` and `<name>_all.stl` | Shape only; no units, no colors. |
 | 3MF | `out/3mf/<name>.3mf` | Multi-object 3MF core spec with per-part colors, shelf-packed bed layout, and print metadata in `Metadata/claude3d.json`. Print settings are hints, not slicer projects. |
-| STEP | `out/step/<part>.step` and `<name>.step` | Exact B-rep with names and colors. No feature history; deleted features can leave traces. |
+| STEP | `out/step/<part>.step` and `<name>.step` | Faceted mesh B-rep with names and colors. No analytic surfaces and no feature history. |
 | SVG / DXF | `out/templates/<name>_outlines.svg/.dxf` | 1:1 outlines of flat XY parts with holes. |
 | PDF | `out/templates/<name>_templates.pdf` | A4 pages with 50 mm check bar, for paper or cardboard templates. |
 | JSON | `out/print.json` | Material, printer, print settings, rough estimate, file notes. |
@@ -210,24 +213,28 @@ XY size). Other parts are skipped with a warning.
 .claude-plugin/plugin.json     Claude Code plugin manifest
 .claude-plugin/marketplace.json
 .mcp.json                      MCP server config for the plugin
-bin/claude3d-mcp               launcher: installed CLI, local .venv, or uv run
+bin/claude3d-mcp               launcher: installed CLI, local builds, or cargo run
 skills/claude-3d-builds/SKILL.md   skill for Agent Skills agents (copy of SKILL.md)
 SKILL.md                       same skill at the repo root
-src/claude3d/
-  actions.py   shared high-level actions (CLI + MCP)
-  cli.py       argparse CLI
-  mcp.py       stdio JSON-RPC MCP server
-  project.py   state, model execution, snapshots, meshes
-  templates.py starter models
-  materials.py materials, printers, print estimate
-  measure.py   sizes + wall thickness
-  render.py    software rasterizer (numpy + Pillow)
-  physics.py   tip / clearance / insert
-  stress.py    beam-theory stress + deflection
-  export.py    STL, 3MF, STEP, SVG/DXF/PDF templates, print.json
-  plan.py      BUILD.md
-  viewer.py    live Tkinter model window + auto-launch
-  util.py      shared helpers
+Cargo.toml                     crate claude-3d-builds, binary + library claude3d
+src/
+  lib.rs       module list
+  main.rs      binary entry
+  cli.rs       clap CLI
+  mcp.rs       stdio JSON-RPC MCP server
+  project.rs   state, model snapshots, meshes, build/set/restore
+  model.rs     Rhai engine and model contract
+  mesh.rs      mesh primitives, CSG, validation
+  templates.rs starter models
+  materials.rs materials, printers, print estimate
+  measure.rs   sizes + wall thickness
+  render.rs    software rasterizer (pure Rust, PNG output)
+  physics.rs   tip / clearance / insert
+  stress.rs    beam-theory stress + deflection
+  export.rs    STL, 3MF, STEP, SVG/DXF/PDF templates, print.json
+  plan.rs      BUILD.md
+  viewer.rs    live minifb model window + auto-launch
+  util.rs      shared helpers
 examples/      hook, phone stand, laser-cut desk organizer
 scripts/demo.sh
 docs/REVERSE-ENGINEERING.md
@@ -237,9 +244,8 @@ tests/
 ## Development
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
-.venv/bin/python -m pytest
+cargo test
+cargo build --release
 ```
 
 ## License

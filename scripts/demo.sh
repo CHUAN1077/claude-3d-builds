@@ -6,15 +6,19 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if command -v claude3d >/dev/null 2>&1; then
   CMD=(claude3d)
-elif [ -x "$ROOT/.venv/bin/claude3d" ]; then
-  CMD=("$ROOT/.venv/bin/claude3d")
-elif command -v uv >/dev/null 2>&1; then
-  CMD=(uv run --quiet --directory "$ROOT" claude3d)
+elif [ -x "$ROOT/target/release/claude3d" ]; then
+  CMD=("$ROOT/target/release/claude3d")
+elif [ -x "$ROOT/target/debug/claude3d" ]; then
+  CMD=("$ROOT/target/debug/claude3d")
+elif command -v cargo >/dev/null 2>&1; then
+  (cd "$ROOT" && cargo build --release --quiet)
+  CMD=("$ROOT/target/release/claude3d")
 else
-  echo "claude3d is not installed. See README.md (Quick start)." >&2
+  echo "claude3d is not built. Run 'cargo build --release' in $ROOT or put claude3d on PATH." >&2
   exit 1
 fi
 
+export CLAUDE3D_NO_VIEWER=1
 WORK="${1:-$(mktemp -d)}"
 mkdir -p "$WORK"
 cd "$WORK"

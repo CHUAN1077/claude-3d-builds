@@ -1,16 +1,19 @@
 #!/bin/sh
 # Start the claude3d MCP server (stdio).
-# Order: installed claude3d -> local .venv -> uv run from this repo.
+# Order: installed claude3d -> local release build -> local debug build -> cargo run.
 set -e
 DIR="$(cd "$(dirname "$0")/.." && pwd)"
 if command -v claude3d >/dev/null 2>&1; then
   exec claude3d mcp
 fi
-if [ -x "$DIR/.venv/bin/claude3d" ]; then
-  exec "$DIR/.venv/bin/claude3d" mcp
+if [ -x "$DIR/target/release/claude3d" ]; then
+  exec "$DIR/target/release/claude3d" mcp
 fi
-if command -v uv >/dev/null 2>&1; then
-  exec uv run --quiet --directory "$DIR" claude3d mcp
+if [ -x "$DIR/target/debug/claude3d" ]; then
+  exec "$DIR/target/debug/claude3d" mcp
 fi
-echo "claude3d is not installed. Install it: pip install 'git+https://github.com/firebear732-lang/claude-3d-builds' (or uv tool install)" >&2
+if command -v cargo >/dev/null 2>&1; then
+  exec cargo run --quiet --manifest-path "$DIR/Cargo.toml" -- mcp
+fi
+echo "claude3d is not built. Install Rust, run 'cargo build --release' in $DIR, or put claude3d on PATH." >&2
 exit 1

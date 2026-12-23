@@ -1,11 +1,11 @@
 {
   "name": "claude-3d-builds",
-  "version": "1.1.0",
-  "description": "Design it. Try it. Build it. Clean-room, agent-agnostic recreation of the Claude 3D Builds workflow: parametric CAD, preview renders, physics checks, stress estimates, and STL/3MF/STEP and cutting-template exports.",
+  "version": "2.0.0",
+  "description": "Design it. Try it. Build it. Clean-room, agent-agnostic recreation of the Claude 3D Builds workflow: parametric CAD in Rhai, preview renders, physics checks, stress estimates, and STL/3MF/STEP and cutting-template exports.",
   "author": {
     "name": "claude-3d-builds contributors"
   },
   "license": "MIT",
-  "keywords": ["3d", "cad", "3d-printing", "build123d", "mcp", "skill", "design"],
+  "keywords": ["3d", "cad", "3d-printing", "rust", "rhai", "mcp", "skill", "design"],
   "skills": "./skills"
 }

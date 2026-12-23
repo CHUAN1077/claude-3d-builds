@@ -1,6 +1,6 @@
 ---
 name: claude-3d-builds
-description: Design, test and build 3D parts with any agent. Recreates the Claude 3D Builds workflow (Design it, Try it, Build it) with parametric build123d models, rendered previews, physics checks, stress estimates, version history, and STL/3MF/STEP plus cutting-template exports. Use when the user asks for a 3D model, a printable part, a CAD design, a design change, or a making plan.
+description: Design, test and build 3D parts with any agent. Recreates the Claude 3D Builds workflow (Design it, Try it, Build it) with parametric Rhai models, rendered previews, physics checks, stress estimates, version history, and STL/3MF/STEP plus cutting-template exports. Use when the user asks for a 3D model, a printable part, a CAD design, a design change, or a making plan.
 ---
 
 # Claude 3D Builds (agent skill)
@@ -18,9 +18,8 @@ All lengths are **millimeters**. All loads are **newtons** or **kilograms**.
 
 Run `claude3d --version` first.
 
-- If it is missing, install it from the repo:
-  `uv tool install "git+https://github.com/firebear732-lang/claude-3d-builds"` or
-  `pip install "git+https://github.com/firebear732-lang/claude-3d-builds"` (run from a clone: `uv pip install -e .`).
+- If it is missing, build it from the repo: `cargo build --release`, then put
+  `target/release/claude3d` on PATH (or run `cargo install --path .` from a clone).
 - If `claude3d` is on PATH but the MCP tools are also listed (claude3d_*), you may use
   either the CLI or the MCP tools. They do the same work.
 
@@ -28,9 +27,9 @@ Run `claude3d --version` first.
 
 ```
 my-project/
-  model.py        parametric build123d model (you edit this)
+  model.rhai      parametric Rhai model (you edit this)
   build.json      state: process, material, printer, params, tests, steps, shopping list
-  versions/v1/    snapshot: model.py, params.json, meta.json, parts/*.stl
+  versions/v1/    snapshot: model.rhai, params.json, meta.json, parts/*.stl
   out/            renders, test images, exports, print.json
   BUILD.md        making plan (written by `claude3d plan`)
 ```
@@ -39,29 +38,35 @@ Keep every file the tool creates. Do not delete `versions/` or `build.json`.
 
 ## The model contract
 
-`model.py` must define:
+`model.rhai` is a Rhai script. It must define `params`, optional `colors`, and `fn build(p)`:
 
-```python
-from build123d import *
+```rhai
+let params = #{
+    width: 60.0,
+    height: 20.0,
+    thick: 6.0,
+};                                   // named, in mm
+let colors = #{ body: "#4f8ef7" };   // optional hex colors
 
-PARAMS = {"width": 60.0, "height": 20.0, "thick": 6.0}   # named, in mm
-COLORS = {"body": "#4f8ef7"}                              # optional hex colors
-
-def build(p):
-    part = Box(p["width"], p["height"], p["thick"])
-    return {"body": part}        # name -> solid (a single solid or a dict of solids)
+fn build(p) {
+    let part = box(p.width, p.height, p.thick);
+    return #{ body: part };          // name -> solid (a single solid or a map of solids)
+}
 ```
 
 Rules:
 
-- `build(p)` returns a `build123d` Shape, or a dict `{part_name: Shape}`.
-  A dict entry may also be `{"shape": Shape, "color": "#rrggbb"}`.
-- Each part must be one closed solid with positive volume. Fuse touching boxes and
-  cylinders so that parts do not split into loose solids.
-- Use `PARAMS` for every size the user may want to change. Use `set` to change
+- `build(p)` returns a `Shape`, or a map `#{part_name: Shape}`.
+  A map entry may also be `#{ shape: Shape, color: "#rrggbb" }`.
+- Shapes come from `box(w, d, h)`, `cylinder(r, h)`, `sphere(r)`, `cone(r1, r2, h)`,
+  `rounded_rect_extrude(w, d, r, h)`, `extrude_polygon(points, h)`,
+  `extrude_xz(points, width)`, and `translate(shape, x, y, z)`.
+- Use `+` to union, `-` to cut, `*` to intersect. Fuse touching shapes so each part
+  is one closed solid with positive volume.
+- Use `params` for every size the user may want to change. Use `set` to change
   them, not hand edits to numbers inside `build(p)`.
-- Use `COLORS` for part colors. The user can override colors in `build.json`.
-- Keep the model deterministic and fast. No file or network reads in `model.py`.
+- Use `colors` for part colors. The user can override colors in `build.json`.
+- Keep the model deterministic and fast. No file or network reads in `model.rhai`.
 
 ## Workflow
 
@@ -79,7 +84,7 @@ Rules:
 
    Templates: `minimal` (plate), `hook` (clamp headphone hook), `stand` (phone stand),
    `empty` (blank starter). Use `claude3d template --kind hook` to print one.
-3. Edit `model.py` (or write it from scratch) and list the key parameters in `PARAMS`.
+3. Edit `model.rhai` (or write it from scratch) and list the key parameters in `params`.
 4. Build: `claude3d build -m "first version"`.
 
 ### 2. Look and iterate
@@ -93,7 +98,7 @@ Rules:
 - `claude3d measure --thickness` reports size, mass, validity, watertightness and
   wall-thickness percentiles. Look for thin walls (below about 0.8 mm) and invalid solids.
 - Change a named size with `claude3d set width=70 -m "wider"` (or `claude3d build --set width=70`).
-- Change geometry or logic by editing `model.py`, then `claude3d build -m "why"`.
+- Change geometry or logic by editing `model.rhai`, then `claude3d build -m "why"`.
 - Each build is a new version. `claude3d versions` lists them; `claude3d restore N`
   brings an older model back as a new version. Earlier checks become stale after a rebuild:
   run the important ones again on the current version.
@@ -131,7 +136,8 @@ clearance) and rebuild. Then run the check again.
 1. `claude3d export --format all` (or `stl,3mf,step`, plus `svg,dxf,pdf` for flat parts).
    - `out/stl/` per-part STL and combined STL.
    - `out/3mf/<name>.3mf` with colors and a bed layout (check bed fit warnings).
-   - `out/step/` exact B-rep files. STEP has no feature history; do not promise privacy.
+   - `out/step/` STEP files are faceted mesh B-rep with names and colors (no analytic
+     surfaces, no feature history); do not promise exact CAD surfaces or privacy.
    - `out/templates/` 1:1 SVG/DXF outlines and A4 PDF templates for flat XY parts
      (laser, wood, cardboard). Print at 100% and check the 50 mm bar.
    - `out/print.json` material, printer, settings and estimate.
@@ -191,14 +197,15 @@ A live viewer window opens automatically on a desktop and re-renders after every
 - If you did not open a render, do not claim you looked at the part.
 - If a tool fails, report the error and the fix you tried.
 - 3MF print settings are hints in `Metadata/claude3d.json` and `print.json`; they are not
-  slicer-specific project settings.
+  slicer-specific project settings. STEP files are faceted mesh B-rep, not analytic CAD.
 
 ## Troubleshooting
 
 | Error | Fix |
 |---|---|
 | `No build.json found` | Run `claude3d init NAME` in the project folder or pass `-C DIR`. |
-| `build(params) failed` / `model.py failed to load` | Read the traceback, fix `model.py`, run `claude3d build` again. |
+| `build(p) failed` / `model.rhai failed to load` | Read the Rhai error, fix `model.rhai`, run `claude3d build` again. |
+| `model.py` migration error | Old Python model. Rewrite it as `model.rhai` (`let params`, `let colors`, `fn build(p)`). |
 | `not a solid` or `INVALID` | Check boolean operations; fuse touching parts with volume overlap; avoid zero-thickness faces. |
 | `Part ... is larger than the bed` | Shrink it, split it, or change the printer/`--bed`. |
 | `No flat XY parts` | Templates need flat plates along Z; rotate the design or skip templates. |
